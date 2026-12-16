@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/event-type.schema.json",
+  "title": "EventType",
+  "type": "string",
+  "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+  "minLength": 1,
+  "maxLength": 128
+}

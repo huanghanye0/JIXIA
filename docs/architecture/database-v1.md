@@ -1,0 +1,141 @@
+# Database Contract v1
+
+This document describes the authoritative PostgreSQL 19 schema in
+`contracts/database/v1/core-schema.sql`. All 17 core tables live in the
+`core` schema. Local development and CI use the same image,
+`postgres:19-alpine3.25`.
+
+## Tables
+
+| # | Table | Purpose | Identifier | Key constraints |
+|---|---|---|---|---|
+| 1 | `core.tenants` | Tenant root | `tnt_` | unique slug; status check; self-registration flag |
+| 2 | `core.principals` | Human, agent and service actors | `usr_`/`agt_`/`svc_` | `UNIQUE (tenant_id, id)`; partial unique lower(email) |
+| 3 | `core.organizations` | Personal and standard organizations | `org_` | personal owner check; partial unique personal owner; deferrable owner FK |
+| 4 | `core.principal_credentials` | Credential hashes and lifecycle | `crd_` | composite principal FK; credential kind check |
+| 5 | `core.organization_memberships` | Organization membership | `mbr_` | composite org and principal FKs |
+| 6 | `core.spaces` | Collaboration spaces | `spc_` | `organization_id NOT NULL`; unique `(tenant_id, organization_id, slug)` |
+| 7 | `core.space_memberships` | Space membership | `mbr_` | composite space, organization and principal FKs |
+| 8 | `core.space_policies` | Allow, deny and require_approval policies | `pol_` | effect check; capability regex; optional principal filter |
+| 9 | `core.space_configurations` | Per-space settings with optimistic lock | `cfg_` | unique `(tenant_id, space_id)`; `version >= 1` |
+| 10 | `core.roles` | Tenant, organization or space roles | `rol_` | three-branch scope check; composite scope FKs |
+| 11 | `core.permissions` | Capabilities with risk level | `prm_` | capability regex; unique `(tenant_id, capability_id)` |
+| 12 | `core.role_permissions` | Role to permission binding | composite | PK `(tenant_id, role_id, permission_id)` |
+| 13 | `core.principal_role_assignments` | Role assignments | `asn_` | three-branch scope check; composite FKs |
+| 14 | `core.delegation_grants` | Single-hop delegated capabilities | `del_` | `max_depth = 1`; distinct principals; non-empty capabilities |
+| 15 | `core.resources` | Cross-module resource index | `res_` | scope consistency check; no domain payload |
+| 16 | `core.audit_logs` | Append-only audit trail | `aud_` | update/delete revoked and trigger blocked |
+| 17 | `core.outbox_events` | Transactional outbox | `evt_` | `hop_count` 0..8; status check; attempts >= 0 |
+
+## UUIDv7 domain and defaults
+
+```sql
+CREATE DOMAIN core.jixia_uuidv7 AS uuid
+  CHECK (VALUE::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
+```
+
+All primary keys use `core.jixia_uuidv7`. The DDL declares
+`DEFAULT gen_random_uuid()` for convenience, but the domain only accepts RFC
+9562 UUIDv7 values; applications must generate UUIDv7 identifiers (for example
+`TenantId::new_v7()`), while verification scripts insert explicit valid UUIDv7
+literals.
+
+## Row level security
+
+All 17 tables have both `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` and
+`ALTER TABLE ... FORCE ROW LEVEL SECURITY`. `FORCE` means even the table owner
+is subject to policies unless it is a superuser or has `BYPASSRLS`.
+
+Every table has exactly one policy named `tenant_isolation`:
+
+```sql
+CREATE POLICY tenant_isolation ON core.spaces
+  FOR ALL
+  USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
+```
+
+`core.tenants` binds `id` instead of `tenant_id`. The policy is fail-closed:
+when `app.current_tenant_id` is unset or empty, `NULLIF` yields `NULL`, the
+comparison yields unknown, `SELECT` returns zero rows and `INSERT`/`UPDATE`
+fail with SQLSTATE `42501`.
+
+### Application role
+
+`jixia_app` is a non-owner role created with
+`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`. It receives:
+
+- `USAGE` on schema `core`.
+- `SELECT` and `INSERT` on all core tables.
+- `UPDATE` on mutable tables, excluding `core.audit_logs` and
+  `core.role_permissions`.
+- `DELETE` only on `core.role_permissions`.
+- Explicit `REVOKE UPDATE, DELETE ON core.audit_logs FROM jixia_app`.
+
+The `core.audit_logs` trigger `audit_logs_append_only` rejects any `UPDATE` or
+`DELETE` with SQLSTATE `42501`, providing defense in depth beyond privileges
+and RLS.
+
+## Indexes for sub-millisecond authorization
+
+Every tenant-facing index is prefixed with `tenant_id`. Key indexes include:
+
+- `(tenant_id, id)` unique constraints on tenant-owned tables.
+- `organizations_tenant_slug_unique (tenant_id, slug)`.
+- `spaces_tenant_org_slug_key (tenant_id, organization_id, slug)`.
+- `space_memberships_tenant_space_principal_idx (tenant_id, space_id, principal_id)`.
+- `organization_memberships_tenant_principal_idx (tenant_id, principal_id)`.
+- `space_policies_tenant_space_capability_idx (tenant_id, space_id, capability_id)`.
+- `permissions_tenant_capability_key (tenant_id, capability_id)`.
+- `resources_tenant_kind_scope_idx (tenant_id, resource_kind, resource_scope)`.
+- `audit_logs_tenant_occurred_idx (tenant_id, occurred_at DESC)`.
+- `outbox_events_tenant_status_available_idx (tenant_id, status, available_at)`.
+- `outbox_events_tenant_created_idx (tenant_id, created_at DESC)`.
+
+These indexes support policy lookup, two-stage security trimming and keyset
+pagination with `ORDER BY id DESC` or `created_at DESC`.
+
+## Retention and archival (D4)
+
+| Data | Policy |
+|---|---|
+| Tenants and organizations | Logical archive only; never physically deleted |
+| Spaces | Logical `deleted` state; slug never released |
+| Audit logs | Append-only; hot retention 365 days; never mutable |
+| Outbox events | Pending until dispatched; dispatched retained 30 days; dead letters retained permanently |
+| Secrets and metadata | No plaintext password, token, API key or raw prompt in any `metadata` or payload |
+
+See [ADR 0009](../decisions/0009-archival-retention-and-audit-redaction.md).
+
+## Verification scripts
+
+1. `contracts/database/v1/core-schema.sql` creates the role, domain, tables,
+   indexes, grants, triggers, RLS policies and policies. It runs in one
+   transaction.
+2. `contracts/database/v1/verify-rls.sql` asserts:
+   - 17 core tables, zero public tables.
+   - ENABLE and FORCE RLS, one `tenant_isolation` policy per table with
+     `app.current_tenant_id` in both `USING` and `WITH CHECK`.
+   - `jixia_app` least privileges and audit append-only privilege revocation.
+   - Tenant A sees only tenant A rows across all 17 tables, tenant B likewise.
+   - Cross-tenant INSERT and UPDATE WITH CHECK are rejected with `42501`.
+   - Unset and empty tenant settings return zero rows and reject writes.
+   - `UPDATE` and `DELETE` on `core.audit_logs` as `jixia_app` are rejected.
+3. `contracts/database/v1/verify-rls-mutation.sql` proves the gate itself:
+   - Baseline cross-tenant INSERT is rejected.
+   - `ALTER POLICY tenant_isolation ON core.spaces WITH CHECK (true)` is
+     applied; the cross-tenant INSERT succeeds and the script reports
+     `mutation_detected = true`.
+   - The policy is restored with both `USING` and `WITH CHECK` binding
+     `app.current_tenant_id`; the next cross-tenant INSERT is rejected again.
+
+All three scripts run with `psql -v ON_ERROR_STOP=1` and exit 0 on a fresh
+`postgres:19-alpine3.25` container.
+
+## Migration strategy
+
+Phase 0 ships the authoritative baseline DDL only. Phase 1 introduces a
+versioned migration runner (`P1-T01`) that applies schema changes through SQLx
+and keeps this file as the reviewed baseline. Any migration must preserve RLS
+on all new tenant-scoped tables, add tenant-prefixed indexes and update the
+verification scripts in the same change.

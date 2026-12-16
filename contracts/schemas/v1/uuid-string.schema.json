@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/uuid-string.schema.json",
+  "title": "UuidString",
+  "type": "string",
+  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+  "minLength": 36,
+  "maxLength": 36
+}

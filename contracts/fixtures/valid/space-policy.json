@@ -1,0 +1,11 @@
+{
+  "id": "pol_01900000-0000-7000-8000-000000000109",
+  "tenant_id": "tnt_01900000-0000-7000-8000-000000000101",
+  "space_id": "spc_01900000-0000-7000-8000-000000000107",
+  "effect": "require_approval",
+  "principal_id": "agt_01900000-0000-7000-8000-000000000104",
+  "principal_kind": "agent",
+  "capability_id": "space.content.read",
+  "created_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z"
+}

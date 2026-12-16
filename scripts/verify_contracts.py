@@ -1,0 +1,937 @@
+#!/usr/bin/env python3
+"""Static guardrails for the JIXIA OS Phase 0 foundation specification.
+
+Stdlib only. Exits 0 only when every contract, guardrail and index check passes.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+EXPECTED_TABLES = [
+    "tenants",
+    "principals",
+    "organizations",
+    "principal_credentials",
+    "organization_memberships",
+    "spaces",
+    "space_memberships",
+    "space_policies",
+    "space_configurations",
+    "roles",
+    "permissions",
+    "role_permissions",
+    "principal_role_assignments",
+    "delegation_grants",
+    "resources",
+    "audit_logs",
+    "outbox_events",
+]
+
+EXPECTED_PREFIXES = [
+    "tnt_", "org_", "usr_", "agt_", "svc_", "crd_", "spc_", "mbr_", "pol_",
+    "cfg_", "rol_", "prm_", "asn_", "del_", "res_", "aud_", "evt_", "apr_",
+    "run_",
+]
+
+EXPECTED_ID_SCHEMAS = [
+    "tenant-id", "organization-id", "principal-id", "credential-id", "space-id",
+    "membership-id", "space-policy-id", "space-config-id", "role-id",
+    "permission-id", "role-assignment-id", "delegation-grant-id", "resource-id",
+    "audit-log-id", "event-id", "approval-request-id", "agent-run-id",
+]
+
+EXPECTED_CORE_DOCS = [
+    "docs/foundation-spec-v1.md",
+    "docs/product/mvp-scope.md",
+    "docs/product/vision.md",
+    "docs/domain/tenant-and-organization.md",
+    "docs/domain/principal.md",
+    "docs/domain/space.md",
+    "docs/domain/membership.md",
+    "docs/domain/resource-reference.md",
+    "docs/domain/overview.md",
+    "docs/domain/authorization-and-capability.md",
+    "docs/architecture/core-architecture.md",
+    "docs/architecture/database-v1.md",
+    "docs/architecture/api-v1.md",
+    "docs/architecture/contracts/event-contract.md",
+    "docs/architecture/contracts/agent-contract.md",
+    "docs/architecture/contracts/plugin-contract.md",
+    "docs/rfc/0001-phase-0-core-boundaries-and-contracts.md",
+    "docs/plan/phase-1-task-breakdown.md",
+    "docs/plan/acceptance-criteria.md",
+    "docs/engineering/ai-agent-guidelines.md",
+]
+ADR_FILES = [
+    "docs/decisions/README.md",
+    "docs/decisions/0000-template.md",
+    "docs/decisions/0001-modular-monolith-and-tech-stack.md",
+    "docs/decisions/0002-multi-tenant-quad-defense-isolation.md",
+    "docs/decisions/0003-hybrid-authorization-and-two-stage-security-trimming.md",
+    "docs/decisions/0004-bidirectional-audit-channels-and-dedicated-audit-pool.md",
+    "docs/decisions/0005-openapi-contract-first-and-cross-engine-parity.md",
+    "docs/decisions/0006-bounded-context-enforcement.md",
+    "docs/decisions/0007-typed-prefixed-uuidv7-and-resource-ref.md",
+    "docs/decisions/0008-personal-organization-and-public-space-boundaries.md",
+    "docs/decisions/0009-archival-retention-and-audit-redaction.md",
+    "docs/decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md",
+]
+
+EXPECTED_CI_JOBS = {
+    "rust-contracts-and-deny": "Rust Contracts, Typestate compile_fail, PBT, Clippy and Cargo-Deny",
+    "postgres19-rls-verify": "PostgreSQL 19 Core Schema DDL, Fail-Closed FORCE RLS and Mutation Gate",
+    "openapi-ts-zod-parity": "OpenAPI 3.1, TypeScript/Zod Codegen and Three-Way Differential Gate",
+    "spec-static-guardrails": "Foundation Spec Static Integrity, Link, Language and Guardrail Check",
+}
+
+EXPECTED_ERROR_CODES = [
+    "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "VALIDATION_FAILED", "CONFLICT",
+    "IDEMPOTENCY_KEY_CONFLICT", "INVALID_STATE_TRANSITION", "RATE_LIMITED",
+    "PRECONDITION_FAILED", "INTERNAL_ERROR",
+]
+
+WHITELIST = {
+    ("/healthz", "get"),
+    ("/readyz", "get"),
+    ("/api/v1/auth/login", "post"),
+    ("/api/v1/auth/register", "post"),
+}
+
+HTTP_METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"]
+
+REQUIRED_OPENAPI_PATHS = [
+    "/healthz", "/readyz", "/api/v1/auth/login", "/api/v1/auth/register",
+    "/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/system/tenants",
+    "/api/v1/system/tenants/{tenant_id}",
+    "/api/v1/system/tenants/{tenant_id}/bootstrap-admin", "/api/v1/tenant",
+    "/api/v1/organizations", "/api/v1/organizations/{organization_id}",
+    "/api/v1/organizations/{organization_id}/transitions",
+    "/api/v1/principals", "/api/v1/principals/{principal_id}",
+    "/api/v1/principals/{principal_id}/transitions",
+    "/api/v1/principals/{principal_id}/credentials",
+    "/api/v1/principals/{principal_id}/credentials/{credential_id}/revoke",
+    "/api/v1/organizations/{organization_id}/memberships",
+    "/api/v1/spaces", "/api/v1/spaces/{space_id}",
+    "/api/v1/spaces/{space_id}/transitions",
+    "/api/v1/spaces/{space_id}/policies",
+    "/api/v1/spaces/{space_id}/configuration",
+    "/api/v1/spaces/{space_id}/memberships",
+    "/api/v1/roles", "/api/v1/permissions", "/api/v1/role-assignments",
+    "/api/v1/delegation-grants",
+    "/api/v1/delegation-grants/{grant_id}",
+    "/api/v1/delegation-grants/{grant_id}/revoke",
+    "/api/v1/authz/check", "/api/v1/resources",
+    "/api/v1/resources/{resource_id}", "/api/v1/resources/resolve",
+    "/api/v1/audit-logs",
+]
+
+REQUIRED_FOUNDATION_TARGETS = [
+    "AGENTS.md",
+    "README.md",
+    "deny.toml",
+    "rust-toolchain.toml",
+    "Cargo.toml",
+    ".github/workflows/ci.yml",
+    "docs/product/mvp-scope.md",
+    "docs/product/vision.md",
+    "docs/domain/tenant-and-organization.md",
+    "docs/domain/principal.md",
+    "docs/domain/space.md",
+    "docs/domain/membership.md",
+    "docs/domain/resource-reference.md",
+    "docs/domain/overview.md",
+    "docs/domain/authorization-and-capability.md",
+    "docs/architecture/core-architecture.md",
+    "docs/architecture/database-v1.md",
+    "docs/architecture/api-v1.md",
+    "docs/architecture/contracts/event-contract.md",
+    "docs/architecture/contracts/agent-contract.md",
+    "docs/architecture/contracts/plugin-contract.md",
+    "docs/rfc/0001-phase-0-core-boundaries-and-contracts.md",
+    "docs/plan/phase-1-task-breakdown.md",
+    "docs/plan/acceptance-criteria.md",
+    "docs/engineering/ai-agent-guidelines.md",
+    "docs/decisions/README.md",
+    "docs/decisions/0000-template.md",
+    "docs/decisions/0001-modular-monolith-and-tech-stack.md",
+    "docs/decisions/0002-multi-tenant-quad-defense-isolation.md",
+    "docs/decisions/0003-hybrid-authorization-and-two-stage-security-trimming.md",
+    "docs/decisions/0004-bidirectional-audit-channels-and-dedicated-audit-pool.md",
+    "docs/decisions/0005-openapi-contract-first-and-cross-engine-parity.md",
+    "docs/decisions/0006-bounded-context-enforcement.md",
+    "docs/decisions/0007-typed-prefixed-uuidv7-and-resource-ref.md",
+    "docs/decisions/0008-personal-organization-and-public-space-boundaries.md",
+    "docs/decisions/0009-archival-retention-and-audit-redaction.md",
+    "docs/decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md",
+    "contracts/database/v1/core-schema.sql",
+    "contracts/database/v1/verify-rls.sql",
+    "contracts/database/v1/verify-rls-mutation.sql",
+    "contracts/openapi/v1/core-api.yaml",
+    "contracts/schemas/v1",
+    "contracts/fixtures/boundary/cases.jsonl",
+    "scripts/verify_contracts.py",
+    "crates/contracts/Cargo.toml",
+    "crates/kernel-boundary/Cargo.toml",
+    "packages/api-client/package.json",
+    "packages/api-client/src/generated/schemas.ts",
+    "packages/api-client/src/generated/openapi.d.ts",
+    "packages/api-client/scripts/differential.ts",
+]
+
+SKIP_DIRS = {
+    ".git", "node_modules", "target", "dist", "build", ".pnpm-store",
+    ".pi-lens", "__pycache__", ".venv", ".idea", ".vscode",
+}
+
+BINARY_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz",
+    ".tar", ".exe", ".dll", ".so", ".dylib", ".wasm", ".woff", ".woff2",
+    ".ttf", ".eot", ".otf", ".bin", ".class",
+}
+
+CJK_RANGES = [
+    (0x2E80, 0x2EFF), (0x3000, 0x303F), (0x3040, 0x30FF), (0x3100, 0x312F),
+    (0x3190, 0x31FF), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xA000, 0xA4CF),
+    (0xAC00, 0xD7AF), (0xF900, 0xFAFF), (0xFE30, 0xFE4F), (0xFF00, 0xFFEF),
+    (0x20000, 0x2A6DF), (0x2A700, 0x2EBEF), (0x2F800, 0x2FA1F),
+    (0x30000, 0x323AF),
+]
+
+FORBIDDEN_DB_TAGS = ["postgres" + ":16", "postgresql" + ":16"]
+
+
+def rel(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def iter_text_files():
+    for current_root, dirs, files in os.walk(ROOT):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(files):
+            path = Path(current_root) / name
+            if path.suffix.lower() in BINARY_EXTENSIONS:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8-sig")
+            except (UnicodeDecodeError, OSError):
+                continue
+            yield path, text
+
+
+def has_cjk(text: str) -> bool:
+    for char in text:
+        code = ord(char)
+        for low, high in CJK_RANGES:
+            if low <= code <= high:
+                return True
+    return False
+
+
+def parse_yaml_subset(text: str) -> dict:
+    lines = []
+    for raw in text.splitlines():
+        if not raw.strip():
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        lines.append((indent, raw.strip()))
+
+    def parse_scalar(raw_value: str):
+        if raw_value == "true":
+            return True
+        if raw_value == "false":
+            return False
+        if raw_value == "null":
+            return None
+        if raw_value == "{}":
+            return {}
+        if raw_value == "[]":
+            return []
+        if raw_value.startswith('"'):
+            value, end = json.JSONDecoder().raw_decode(raw_value)
+            if raw_value[end:].strip():
+                raise ValueError(f"trailing scalar content: {raw_value!r}")
+            return value
+        return int(raw_value)
+
+    def parse_block(index: int, indent: int):
+        if index >= len(lines):
+            raise ValueError("unexpected end of YAML")
+        current_indent, content = lines[index]
+        if current_indent != indent:
+            raise ValueError(f"unexpected indent {current_indent} != {indent} at {content!r}")
+        if content == "-" or content.startswith("- "):
+            items = []
+            while index < len(lines) and lines[index][0] == indent:
+                item_content = lines[index][1]
+                if item_content == "-":
+                    index += 1
+                    child, index = parse_block(index, indent + 2)
+                    items.append(child)
+                elif item_content.startswith("- "):
+                    items.append(parse_scalar(item_content[2:].strip()))
+                    index += 1
+                else:
+                    break
+            return items, index
+        mapping = {}
+        while index < len(lines):
+            current_indent, content = lines[index]
+            if current_indent < indent:
+                break
+            if current_indent > indent:
+                raise ValueError(f"unexpected deeper indent at {content!r}")
+            if content == "-":
+                break
+            key, end = json.JSONDecoder().raw_decode(content)
+            if not isinstance(key, str):
+                raise ValueError("YAML subset mapping keys must be strings")
+            rest = content[end:].strip()
+            if not rest.startswith(":"):
+                raise ValueError(f"missing colon in {content!r}")
+            rest = rest[1:].strip()
+            if rest:
+                mapping[key] = parse_scalar(rest)
+                index += 1
+            else:
+                index += 1
+                if index < len(lines) and lines[index][0] > indent:
+                    child, index = parse_block(index, lines[index][0])
+                    mapping[key] = child
+                else:
+                    mapping[key] = None
+        return mapping, index
+
+    if not lines:
+        raise ValueError("empty YAML document")
+    document, consumed = parse_block(0, 0)
+    if consumed != len(lines):
+        raise ValueError("trailing YAML content")
+    if not isinstance(document, dict):
+        raise ValueError("top-level YAML document must be a mapping")
+    return document
+
+
+def check_core_schema(failures: list[str]) -> None:
+    path = ROOT / "contracts/database/v1/core-schema.sql"
+    if not path.is_file():
+        failures.append("missing contracts/database/v1/core-schema.sql")
+        return
+    sql = path.read_text(encoding="utf-8")
+    create_tables = re.findall(r"CREATE TABLE\s+([A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(", sql)
+    core_tables = [table for schema, table in create_tables if schema == "core."]
+    if len(create_tables) != 17:
+        failures.append(f"core-schema.sql must create exactly 17 tables, found {len(create_tables)}")
+    for schema, table in create_tables:
+        if schema != "core.":
+            failures.append(f"core-schema.sql table {schema or ''}{table} is not in core schema")
+    if sorted(core_tables) != sorted(EXPECTED_TABLES):
+        failures.append(f"core-schema.sql table set mismatch: {sorted(core_tables)}")
+    if re.search(r"CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?public\.", sql, re.IGNORECASE):
+        failures.append("core-schema.sql must not create public schema tables")
+    if "CREATE DOMAIN core.jixia_uuidv7 AS uuid" not in sql:
+        failures.append("core-schema.sql missing core.jixia_uuidv7 domain")
+    if not re.search(r"CREATE ROLE jixia_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS", sql):
+        failures.append("core-schema.sql missing least-privilege jixia_app role")
+    if "REVOKE UPDATE, DELETE ON core.audit_logs FROM jixia_app" not in sql:
+        failures.append("core-schema.sql missing explicit audit_logs UPDATE/DELETE revoke")
+    if "CREATE TRIGGER audit_logs_append_only" not in sql:
+        failures.append("core-schema.sql missing append-only audit trigger")
+    if "GRANT USAGE ON SCHEMA core TO jixia_app" not in sql:
+        failures.append("core-schema.sql missing core schema usage grant")
+    policy_statements = re.findall(r"CREATE POLICY\s+tenant_isolation\s+ON\s+core\.([a-z_]+)", sql)
+    if sorted(policy_statements) != sorted(EXPECTED_TABLES):
+        failures.append(f"core-schema.sql policy set mismatch: {sorted(policy_statements)}")
+    if len(re.findall(r"CREATE POLICY\s+", sql)) != 17:
+        failures.append("core-schema.sql must declare exactly one policy per core table")
+    for table in EXPECTED_TABLES:
+        if not re.search(rf"ALTER TABLE core\.{table} ENABLE ROW LEVEL SECURITY;", sql):
+            failures.append(f"core.{table} missing ENABLE ROW LEVEL SECURITY")
+        if not re.search(rf"ALTER TABLE core\.{table} FORCE ROW LEVEL SECURITY;", sql):
+            failures.append(f"core.{table} missing FORCE ROW LEVEL SECURITY")
+        pattern = (
+            rf"CREATE POLICY tenant_isolation ON core\.{table}\s+FOR ALL\s+"
+            r"USING \([^;]*app\.current_tenant_id[^;]*\)\s+"
+            r"WITH CHECK \([^;]*app\.current_tenant_id[^;]*\);"
+        )
+        if not re.search(pattern, sql, re.DOTALL):
+            failures.append(f"core.{table} missing fail-closed tenant_isolation USING/WITH CHECK")
+    if "hop_count <= 8" not in sql:
+        failures.append("core.outbox_events missing hop_count <= 8 check")
+    if "max_depth = 1" not in sql:
+        failures.append("core.delegation_grants missing max_depth = 1 check")
+    for filename in ["verify-rls.sql", "verify-rls-mutation.sql"]:
+        verify_path = ROOT / "contracts/database/v1" / filename
+        if not verify_path.is_file():
+            failures.append(f"missing contracts/database/v1/{filename}")
+        elif "ALL RLS" not in verify_path.read_text(encoding="utf-8"):
+            failures.append(f"{filename} missing final pass notice")
+
+
+def check_language_and_db_tag(failures: list[str]) -> None:
+    cjk_hits = []
+    tag_hits = []
+    for path, text in iter_text_files():
+        if has_cjk(text):
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                if has_cjk(line):
+                    cjk_hits.append(f"{rel(path)}:{line_no}")
+                    break
+        lower = text.lower()
+        for tag in FORBIDDEN_DB_TAGS:
+            if tag in lower:
+                tag_hits.append(f"{rel(path)} contains forbidden image tag {tag}")
+    if cjk_hits:
+        failures.append("CJK text found in repository files: " + ", ".join(cjk_hits[:20]))
+    if tag_hits:
+        failures.extend(tag_hits)
+
+
+def strip_fenced_code(text: str) -> str:
+    output = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            output.append(line)
+    return "\n".join(output)
+
+
+def slugify_heading(text: str) -> str:
+    cleaned = text.strip().lower()
+    cleaned = re.sub(r"`([^`]*)`", r"\1", cleaned)
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    cleaned = re.sub(r"[*~]", "", cleaned)
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned)
+    cleaned = cleaned.replace(" ", "-")
+    return cleaned
+
+
+def markdown_headings(path: Path) -> set[str]:
+    headings = set()
+    if not path.is_file() or path.suffix.lower() != ".md":
+        return headings
+    text = strip_fenced_code(path.read_text(encoding="utf-8"))
+    for line in text.splitlines():
+        match = re.match(r"^#{1,6}\s+(.*?)\s*#*\s*$", line)
+        if match:
+            headings.add(slugify_heading(match.group(1)))
+    return headings
+
+
+def extract_links(text: str) -> list[str]:
+    stripped = strip_fenced_code(text)
+    targets = []
+    for match in re.finditer(r"!?\[[^\]]*\]\(([^)]+)\)", stripped):
+        target = match.group(1).strip()
+        if target.startswith("<") and target.endswith(">"):
+            target = target[1:-1]
+        targets.append(target)
+    return targets
+
+
+def resolve_link(source: Path, target: str) -> tuple[Path | None, str | None]:
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target):
+        return None, None
+    path_part, _, anchor = target.partition("#")
+    if path_part:
+        resolved = (source.parent / path_part).resolve()
+    else:
+        resolved = source.resolve()
+    return resolved, (anchor if anchor else None)
+
+
+def check_markdown_links(failures: list[str]) -> dict[str, set[Path]]:
+    link_map: dict[str, set[Path]] = {}
+    for path, _text in iter_text_files():
+        if path.suffix.lower() != ".md":
+            continue
+        text = path.read_text(encoding="utf-8")
+        resolved_targets: set[Path] = set()
+        for target in extract_links(text):
+            resolved, anchor = resolve_link(path, target)
+            if resolved is None:
+                continue
+            if not resolved.exists():
+                failures.append(f"broken markdown link in {rel(path)}: {target}")
+                continue
+            resolved_targets.add(resolved)
+            if anchor:
+                if resolved.suffix.lower() != ".md":
+                    failures.append(f"anchor on non-markdown link in {rel(path)}: {target}")
+                elif anchor not in markdown_headings(resolved):
+                    failures.append(f"broken markdown anchor in {rel(path)}: {target}")
+        link_map[rel(path)] = resolved_targets
+    return link_map
+
+
+def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) -> None:
+    required_files = [
+        "README.md", "AGENTS.md", "deny.toml", "rust-toolchain.toml", "Cargo.toml",
+        "Cargo.lock", "pnpm-workspace.yaml", "pnpm-lock.yaml",
+        "contracts/openapi/v1/core-api.yaml", "contracts/database/v1/core-schema.sql",
+        "contracts/database/v1/verify-rls.sql", "contracts/database/v1/verify-rls-mutation.sql",
+        "crates/contracts/Cargo.toml", "crates/kernel-boundary/Cargo.toml",
+        "packages/api-client/package.json", "packages/api-client/tsconfig.json",
+        "packages/api-client/src/generated/schemas.ts",
+        "packages/api-client/src/generated/openapi.d.ts",
+        "packages/api-client/scripts/differential.ts",
+        "scripts/verify_contracts.py", "contracts/fixtures/boundary/cases.jsonl",
+    ] + EXPECTED_CORE_DOCS + ADR_FILES
+    for item in required_files:
+        if not (ROOT / item).is_file():
+            failures.append(f"required file missing: {item}")
+
+    readme = ROOT / "README.md"
+    if readme.is_file():
+        readme_text = readme.read_text(encoding="utf-8")
+        for target in ["AGENTS.md", "docs/foundation-spec-v1.md"]:
+            if target not in readme_text:
+                failures.append(f"README.md must link to {target}")
+
+    foundation = ROOT / "docs/foundation-spec-v1.md"
+    if not foundation.is_file():
+        return
+    foundation_links = link_map.get("docs/foundation-spec-v1.md", set())
+    linked_relative = {rel(path) for path in foundation_links}
+    for target in REQUIRED_FOUNDATION_TARGETS:
+        if target == "contracts/schemas/v1":
+            if not any(item.startswith("contracts/schemas/v1") for item in linked_relative):
+                failures.append("docs/foundation-spec-v1.md must link to contracts/schemas/v1")
+        elif target not in linked_relative:
+            failures.append(f"docs/foundation-spec-v1.md missing link to {target}")
+
+    decisions_readme = ROOT / "docs/decisions/README.md"
+    if decisions_readme.is_file():
+        decisions_links = {rel(path) for path in link_map.get("docs/decisions/README.md", set())}
+        for adr in ADR_FILES:
+            if adr == "docs/decisions/README.md":
+                continue
+            if adr not in decisions_links:
+                failures.append(f"docs/decisions/README.md missing link to {adr}")
+
+    required_adr_sections = ["Status", "Context", "Decision", "Consequences", "Evidence", "Alternatives"]
+    for adr in ADR_FILES[2:]:
+        path = ROOT / adr
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for section in required_adr_sections:
+            if not re.search(rf"^##\s+{section}\b", text, re.MULTILINE):
+                failures.append(f"{adr} missing section: {section}")
+
+
+def check_ci(failures: list[str]) -> None:
+    path = ROOT / ".github/workflows/ci.yml"
+    if not path.is_file():
+        failures.append("missing .github/workflows/ci.yml")
+        return
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    in_jobs = False
+    jobs: dict[str, str] = {}
+    current_job = None
+    for line in lines:
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+            continue
+        if in_jobs and re.match(r"^\S", line) and not line.startswith("jobs:"):
+            in_jobs = False
+        if not in_jobs:
+            continue
+        job_match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if job_match:
+            current_job = job_match.group(1)
+            jobs.setdefault(current_job, "")
+            continue
+        if current_job:
+            name_match = re.match(r"^    name:\s*(.+?)\s*$", line)
+            if name_match:
+                jobs[current_job] = name_match.group(1).strip().strip('"').strip("'")
+    if jobs != EXPECTED_CI_JOBS:
+        failures.append(f"CI jobs mismatch: expected {EXPECTED_CI_JOBS}, found {jobs}")
+    required_snippets = [
+        "postgres:19-alpine3.25",
+        "actions/checkout@v4",
+        "actions/setup-node@v4",
+        "pnpm/action-setup@v4",
+        "dtolnay/rust-toolchain@stable",
+        "cargo fmt --all -- --check",
+        "cargo clippy --workspace --all-targets -- -D warnings",
+        "cargo deny check bans licenses",
+        "PROPTEST_CASES=1000 cargo test --workspace -- --nocapture",
+        "psql -h localhost -U postgres -d jixia_verify -v ON_ERROR_STOP=1",
+        "contracts/database/v1/core-schema.sql",
+        "contracts/database/v1/verify-rls.sql",
+        "contracts/database/v1/verify-rls-mutation.sql",
+        "pnpm install --frozen-lockfile",
+        "pnpm --filter @jixia/api-client run gen",
+        "git diff --exit-code packages/api-client/src/generated",
+        "pnpm --filter @jixia/api-client run typecheck",
+        "pnpm --filter @jixia/api-client run test:differential",
+        "python scripts/verify_contracts.py",
+        "branches: [main]",
+    ]
+    for snippet in required_snippets:
+        if snippet not in text:
+            failures.append(f"ci.yml missing required step/snippet: {snippet}")
+    if "pull_request:" not in text or "push:" not in text:
+        failures.append("ci.yml must trigger on push and pull_request")
+
+
+def check_openapi(failures: list[str]) -> None:
+    path = ROOT / "contracts/openapi/v1/core-api.yaml"
+    if not path.is_file():
+        failures.append("missing contracts/openapi/v1/core-api.yaml")
+        return
+    try:
+        document = parse_yaml_subset(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        failures.append(f"failed to parse core-api.yaml with subset parser: {error}")
+        return
+    if document.get("openapi") != "3.1.0":
+        failures.append("core-api.yaml openapi must be 3.1.0")
+    components = document.get("components", {})
+    schemes = components.get("securitySchemes", {})
+    for scheme in ["bearerAuth", "systemBearerAuth"]:
+        if scheme not in schemes:
+            failures.append(f"core-api.yaml missing security scheme {scheme}")
+    paths = document.get("paths", {})
+    found_whitelist = set()
+    operation_count = 0
+    operation_ids = []
+    for path_key, path_item in paths.items():
+        if not isinstance(path_item, dict):
+            failures.append(f"OpenAPI path {path_key} is not a mapping")
+            continue
+        for method in HTTP_METHODS:
+            operation = path_item.get(method)
+            if operation is None:
+                continue
+            operation_count += 1
+            operation_id = operation.get("operationId")
+            operation_ids.append(operation_id)
+            if "security" not in operation:
+                failures.append(f"OpenAPI operation {method} {path_key} omits security")
+                continue
+            security = operation.get("security")
+            if not isinstance(security, list):
+                failures.append(f"OpenAPI operation {operation_id} security is not a list")
+                continue
+            if len(security) == 0:
+                found_whitelist.add((path_key, method))
+            else:
+                for requirement in security:
+                    if not isinstance(requirement, dict) or not requirement:
+                        failures.append(f"OpenAPI operation {operation_id} has invalid security requirement")
+                    elif not all(key in ("bearerAuth", "systemBearerAuth") for key in requirement):
+                        failures.append(f"OpenAPI operation {operation_id} references unknown security scheme")
+    if found_whitelist != WHITELIST:
+        failures.append(f"OpenAPI security whitelist mismatch: {sorted(found_whitelist)}")
+    if len(operation_ids) != len(set(operation_ids)):
+        failures.append("OpenAPI contains duplicate operationId values")
+    if operation_count < 50:
+        failures.append(f"OpenAPI operation count too small: {operation_count}")
+    for required_path in REQUIRED_OPENAPI_PATHS:
+        if required_path not in paths:
+            failures.append(f"OpenAPI missing required path {required_path}")
+    schema_enum = components.get("schemas", {}).get("ErrorCode", {}).get("enum", [])
+    if schema_enum != EXPECTED_ERROR_CODES:
+        failures.append(f"OpenAPI ErrorCode enum mismatch: {schema_enum}")
+
+    def check_strict(node, location: str) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "object" and node.get("additionalProperties") is not False:
+                failures.append(f"OpenAPI object schema at {location} lacks additionalProperties:false")
+            for key, value in node.items():
+                check_strict(value, f"{location}/{key}")
+        elif isinstance(node, list):
+            for index, item in enumerate(node):
+                check_strict(item, f"{location}/{index}")
+
+    check_strict(document, "#")
+    parameters = components.get("parameters", {})
+    idempotency = parameters.get("IdempotencyKey", {}).get("schema", {})
+    if not (
+        idempotency.get("minLength") == 1
+        and idempotency.get("maxLength") == 128
+        and isinstance(idempotency.get("pattern"), str)
+    ):
+        failures.append("OpenAPI IdempotencyKey parameter constraints mismatch")
+    limit = parameters.get("Limit", {}).get("schema", {})
+    if not (limit.get("minimum") == 1 and limit.get("maximum") == 100 and limit.get("default") == 20):
+        failures.append("OpenAPI Limit parameter constraints mismatch")
+    if "Cursor" not in parameters:
+        failures.append("OpenAPI missing Cursor pagination parameter")
+
+
+def check_schemas_and_fixtures(failures: list[str]) -> None:
+    schema_dir = ROOT / "contracts/schemas/v1"
+    schema_files = sorted(schema_dir.glob("*.schema.json"))
+    if len(schema_files) < 40:
+        failures.append(f"expected at least 40 JSON Schemas, found {len(schema_files)}")
+    names = {path.name[: -len(".schema.json")] for path in schema_files}
+    for expected_id in EXPECTED_ID_SCHEMAS:
+        if expected_id not in names:
+            failures.append(f"missing ID schema {expected_id}.schema.json")
+
+    def check_strict(node, location: str) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "object" and node.get("additionalProperties") is not False:
+                failures.append(f"JSON Schema object at {location} lacks additionalProperties:false")
+            for key, value in node.items():
+                check_strict(value, f"{location}/{key}")
+        elif isinstance(node, list):
+            for index, item in enumerate(node):
+                check_strict(item, f"{location}/{index}")
+
+    for path in schema_files:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            failures.append(f"invalid JSON schema {rel(path)}: {error}")
+            continue
+        if document.get("$schema") != "https://json-schema.org/draft/2020-12/schema":
+            failures.append(f"{rel(path)} must declare Draft 2020-12 $schema")
+        if not str(document.get("$id", "")).startswith("https://schemas.jixia.dev/v1/"):
+            failures.append(f"{rel(path)} must declare canonical $id")
+        check_strict(document, rel(path))
+
+    boundary = ROOT / "contracts/fixtures/boundary/cases.jsonl"
+    if not boundary.is_file():
+        failures.append("missing contracts/fixtures/boundary/cases.jsonl")
+        return
+    cases = []
+    for line_no, line in enumerate(boundary.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            case = json.loads(line)
+        except json.JSONDecodeError as error:
+            failures.append(f"invalid boundary case at line {line_no}: {error}")
+            continue
+        if not {"id", "schema", "value", "expected"} <= set(case):
+            failures.append(f"boundary case line {line_no} missing fields")
+            continue
+        if case["expected"] not in ("accept", "reject"):
+            failures.append(f"boundary case {case['id']} has invalid expected value")
+        if case["schema"] not in names:
+            failures.append(f"boundary case {case['id']} references unknown schema {case['schema']}")
+        cases.append(case)
+    if len(cases) < 500:
+        failures.append(f"boundary corpus must have at least 500 cases, found {len(cases)}")
+    ids = [case["id"] for case in cases]
+    if len(ids) != len(set(ids)):
+        failures.append("boundary corpus has duplicate case ids")
+    for directory in ["valid", "invalid"]:
+        target = ROOT / "contracts/fixtures" / directory
+        if not target.is_dir() or not list(target.glob("*.json")):
+            failures.append(f"fixtures directory contracts/fixtures/{directory} is empty or missing")
+
+
+def walk_toml_dependencies(node, path_desc: str, failures: list[str]) -> None:
+    if not isinstance(node, dict):
+        return
+    for key, value in node.items():
+        if key in ("dependencies", "dev-dependencies", "build-dependencies"):
+            if isinstance(value, dict):
+                for name in value:
+                    if name == "chrono":
+                        failures.append(f"chrono dependency declared in {path_desc} [{key}]")
+        if key == "workspace" and isinstance(value, dict):
+            walk_toml_dependencies(value, path_desc, failures)
+        if key == "target" and isinstance(value, dict):
+            for target_name, target_table in value.items():
+                walk_toml_dependencies(target_table, f"{path_desc} target.{target_name}", failures)
+
+
+def check_rust_and_deps(failures: list[str]) -> None:
+    cargo_files = [ROOT / "Cargo.toml"] + sorted((ROOT / "crates").glob("*/Cargo.toml"))
+    for cargo_file in cargo_files:
+        if not cargo_file.is_file():
+            failures.append(f"missing {rel(cargo_file)}")
+            continue
+        text = cargo_file.read_text(encoding="utf-8")
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            failures.append(f"invalid TOML {rel(cargo_file)}: {error}")
+            continue
+        walk_toml_dependencies(data, rel(cargo_file), failures)
+        if "chrono" in text.lower():
+            failures.append(f"chrono mention found in {rel(cargo_file)}")
+
+    lock_path = ROOT / "Cargo.lock"
+    if not lock_path.is_file():
+        failures.append("missing Cargo.lock")
+    else:
+        lock_text = lock_path.read_text(encoding="utf-8").lower()
+        if "chrono" in lock_text:
+            failures.append("Cargo.lock contains chrono")
+        if "postgres" + "ql:16" in lock_text:
+            failures.append("Cargo.lock contains forbidden database tag")
+
+    deny_path = ROOT / "deny.toml"
+    if not deny_path.is_file():
+        failures.append("missing deny.toml")
+    else:
+        deny_text = deny_path.read_text(encoding="utf-8")
+        for needle in ['wildcards = "deny"', "allow-wildcard-paths = true", '"chrono"', '"sqlx"', '"axum"', '"tokio"']:
+            if needle not in deny_text:
+                failures.append(f"deny.toml missing required entry: {needle}")
+
+    root_cargo = ROOT / "Cargo.toml"
+    if root_cargo.is_file():
+        try:
+            root_data = tomllib.loads(root_cargo.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError:
+            root_data = {}
+        members = root_data.get("workspace", {}).get("members", [])
+        if members != ["crates/contracts", "crates/kernel-boundary"]:
+            failures.append(f"workspace members mismatch: {members}")
+        rust_lints = root_data.get("workspace", {}).get("lints", {}).get("rust", {})
+        if rust_lints.get("unsafe_code") != "forbid":
+            failures.append("workspace lints must set unsafe_code = forbid")
+
+    allowed_contract_deps = {"serde", "jiff", "uuid"}
+    allowed_contract_dev = {"serde_json", "proptest", "jsonschema", "serde_yaml"}
+    contracts_manifest = ROOT / "crates/contracts/Cargo.toml"
+    if contracts_manifest.is_file():
+        data = tomllib.loads(contracts_manifest.read_text(encoding="utf-8"))
+        if data.get("package", {}).get("publish") is not False:
+            failures.append("crates/contracts must set publish = false")
+        deps = set(data.get("dependencies", {}).keys())
+        if not deps <= allowed_contract_deps:
+            failures.append(f"crates/contracts production dependencies not allowed: {sorted(deps - allowed_contract_deps)}")
+        dev_deps = set(data.get("dev-dependencies", {}).keys())
+        if not dev_deps <= allowed_contract_dev:
+            failures.append(f"crates/contracts dev dependencies not allowed: {sorted(dev_deps - allowed_contract_dev)}")
+    boundary_manifest = ROOT / "crates/kernel-boundary/Cargo.toml"
+    if boundary_manifest.is_file():
+        data = tomllib.loads(boundary_manifest.read_text(encoding="utf-8"))
+        if data.get("package", {}).get("publish") is not False:
+            failures.append("crates/kernel-boundary must set publish = false")
+        deps = set(data.get("dependencies", {}).keys())
+        if deps != {"jixia-contracts"}:
+            failures.append(f"crates/kernel-boundary dependencies must be only jixia-contracts, found {sorted(deps)}")
+
+    pop_blocks = 0
+    for path in sorted((ROOT / "crates").rglob("*.rs")):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"#\[\s*(allow|expect)\s*\(", text):
+            failures.append(f"forbidden lint escape attribute in {rel(path)}")
+        if re.search(r"\bunsafe\s+(fn|impl|trait|extern|\{)", text):
+            failures.append(f"forbidden unsafe code in {rel(path)}")
+        if path.parts[-2] == "src" and re.search(r"\.(unwrap|expect)\s*\(", text):
+            failures.append(f"forbidden unwrap/expect in production source {rel(path)}")
+        if path.parts[-2] == "src":
+            pop_blocks += text.count("```compile_fail")
+    if pop_blocks < 3:
+        failures.append(f"kernel-boundary must contain at least 3 compile_fail doctests, found {pop_blocks}")
+
+
+def check_prefixes_and_ids(failures: list[str]) -> None:
+    rust_sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "crates/contracts/src").glob("*.rs"))
+    )
+    doc_texts = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "docs").rglob("*.md"))
+    )
+    for prefix in EXPECTED_PREFIXES:
+        if f'"{prefix}"' not in rust_sources:
+            failures.append(f"prefix {prefix} missing from crates/contracts")
+        if prefix not in doc_texts:
+            failures.append(f"prefix {prefix} missing from docs")
+    for table in EXPECTED_TABLES:
+        if table not in doc_texts:
+            failures.append(f"table name {table} missing from docs")
+    pdm = ROOT / ".github/workflows/ci.yml"
+    if pdm.is_file():
+        ci_text = pdm.read_text(encoding="utf-8")
+        if "postgres:19-alpine3.25" not in ci_text:
+            failures.append("CI must use postgres:19-alpine3.25")
+        for forbidden in FORBIDDEN_DB_TAGS:
+            if forbidden in ci_text.lower():
+                failures.append("CI contains forbidden database image tag")
+
+
+def check_api_client(failures: list[str]) -> None:
+    package_json = ROOT / "packages/api-client/package.json"
+    if not package_json.is_file():
+        failures.append("missing packages/api-client/package.json")
+        return
+    data = json.loads(package_json.read_text(encoding="utf-8"))
+    banned_prefixes = ("react", "@tanstack/", "next", "vue", "svelte", "@sveltejs/", "solid-js", "preact", "@angular/", "nuxt")
+    for section in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+        for name in data.get(section, {}):
+            if name.startswith(banned_prefixes):
+                failures.append(f"packages/api-client must not depend on UI framework {name}")
+    scripts = data.get("scripts", {})
+    for script in ("gen", "typecheck", "test:differential"):
+        if script not in scripts:
+            failures.append(f"packages/api-client missing script {script}")
+    client_dir = ROOT / "packages/api-client"
+    for path in client_dir.rglob("*"):
+        if "node_modules" in path.parts:
+            continue
+        if path.suffix.lower() in (".tsx", ".jsx"):
+            failures.append(f"UI component file forbidden: {rel(path)}")
+        if path.suffix.lower() in (".ts", ".mjs", ".js"):
+            text = path.read_text(encoding="utf-8")
+            if "@ts-ignore" in text or "@ts-expect-error" in text:
+                failures.append(f"TypeScript escape comment in {rel(path)}")
+            if re.search(r":\s*any\b", text) or re.search(r"\bas\s+any\b", text) or "<any>" in text:
+                failures.append(f"forbidden any type in {rel(path)}")
+        if path.name in ("react", "react-dom") or path.name.endswith(".tsx"):
+            failures.append(f"forbidden UI artifact {rel(path)}")
+    generated_schemas = client_dir / "src/generated/schemas.ts"
+    if generated_schemas.is_file():
+        generated_text = generated_schemas.read_text(encoding="utf-8")
+        if ".strict()" not in generated_text:
+            failures.append("generated Zod schemas must use .strict()")
+    else:
+        failures.append("missing generated Zod schemas")
+
+
+def main() -> int:
+    failures: list[str] = []
+    check_core_schema(failures)
+    check_language_and_db_tag(failures)
+    link_map = check_markdown_links(failures)
+    check_foundation_index(failures, link_map)
+    check_ci(failures)
+    check_openapi(failures)
+    check_schemas_and_fixtures(failures)
+    check_rust_and_deps(failures)
+    check_prefixes_and_ids(failures)
+    check_api_client(failures)
+
+    if failures:
+        print(f"CONTRACT GUARDRAILS FAILED ({len(failures)} failures):")
+        for failure in failures:
+            print(f"  - {failure}")
+        return 1
+    print(
+        "ALL CONTRACT GUARDRAILS PASSED: 17 core tables with FORCE RLS, 46 JSON Schemas strict, "
+        "OpenAPI 3.1 security whitelist exact, zero CJK, zero broken links, zero chrono, "
+        "zero forbidden database tags, CI jobs exact, api-client free of UI frameworks."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/resource-ref.schema.json",
+  "title": "ResourceRef",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "resource_id",
+    "scope"
+  ],
+  "properties": {
+    "resource_id": {
+      "$ref": "https://schemas.jixia.dev/v1/resource-id.schema.json"
+    },
+    "scope": {
+      "$ref": "https://schemas.jixia.dev/v1/resource-scope.schema.json"
+    }
+  }
+}

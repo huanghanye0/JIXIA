@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/agent-run.schema.json",
+  "title": "AgentRun",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "tenant_id",
+    "space_id",
+    "agent_principal_id",
+    "status",
+    "correlation_id",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "https://schemas.jixia.dev/v1/agent-run-id.schema.json"
+    },
+    "tenant_id": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+    },
+    "space_id": {
+      "$ref": "https://schemas.jixia.dev/v1/space-id.schema.json"
+    },
+    "agent_principal_id": {
+      "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "created",
+        "queued",
+        "running",
+        "waiting_for_tool",
+        "waiting_for_approval",
+        "paused",
+        "completed",
+        "failed",
+        "cancelled",
+        "timed_out"
+      ]
+    },
+    "correlation_id": {
+      "$ref": "https://schemas.jixia.dev/v1/uuid-string.schema.json"
+    },
+    "created_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "updated_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "completed_at": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

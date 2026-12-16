@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/slug.schema.json",
+  "title": "Slug",
+  "type": "string",
+  "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+  "minLength": 1,
+  "maxLength": 64
+}

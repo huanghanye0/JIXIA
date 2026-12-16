@@ -1,0 +1,14 @@
+{
+  "id": "aud_01900000-0000-7000-8000-000000000110",
+  "tenant_id": "tnt_01900000-0000-7000-8000-000000000101",
+  "occurred_at": "2026-01-01T00:00:00Z",
+  "actor_principal_id": "usr_01900000-0000-7000-8000-000000000103",
+  "delegated_by_principal_id": null,
+  "action": "space.updated",
+  "resource_kind": "document",
+  "resource_id": "res_01900000-0000-7000-8000-00000000010f",
+  "decision": "allow",
+  "reason_code": "authz.allow",
+  "correlation_id": "01900000-0000-7000-8000-0000000001ff",
+  "event_id": "evt_01900000-0000-7000-8000-000000000111"
+}

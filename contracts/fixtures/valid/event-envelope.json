@@ -1,0 +1,16 @@
+{
+  "event_id": "evt_01900000-0000-7000-8000-000000000111",
+  "event_type": "space.updated",
+  "event_version": 1,
+  "tenant_id": "tnt_01900000-0000-7000-8000-000000000101",
+  "correlation_id": "01900000-0000-7000-8000-0000000001ff",
+  "causation_id": null,
+  "hop_count": 0,
+  "actor_principal_id": "usr_01900000-0000-7000-8000-000000000103",
+  "payload": {
+    "entity_type": "space",
+    "entity_id": "spc_01900000-0000-7000-8000-000000000107",
+    "operation": "updated"
+  },
+  "occurred_at": "2026-01-01T00:00:00Z"
+}

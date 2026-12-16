@@ -1,0 +1,11 @@
+{
+  "id": "rol_01900000-0000-7000-8000-00000000010b",
+  "tenant_id": "tnt_01900000-0000-7000-8000-000000000101",
+  "scope_kind": "space",
+  "organization_id": "org_01900000-0000-7000-8000-000000000102",
+  "space_id": "spc_01900000-0000-7000-8000-000000000107",
+  "name": "Space Reader",
+  "description": "Read-only space role",
+  "created_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z"
+}

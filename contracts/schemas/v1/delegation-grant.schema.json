@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/delegation-grant.schema.json",
+  "title": "DelegationGrant",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "tenant_id",
+    "delegator_principal_id",
+    "delegate_principal_id",
+    "capabilities",
+    "max_depth",
+    "status",
+    "expires_at",
+    "created_at"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "https://schemas.jixia.dev/v1/delegation-grant-id.schema.json"
+    },
+    "tenant_id": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+    },
+    "delegator_principal_id": {
+      "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+    },
+    "delegate_principal_id": {
+      "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+    },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "https://schemas.jixia.dev/v1/capability-id.schema.json"
+      }
+    },
+    "max_depth": {
+      "type": "integer",
+      "const": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "expired",
+        "revoked"
+      ]
+    },
+    "expires_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "created_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "revoked_at": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

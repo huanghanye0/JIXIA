@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/approval-request.schema.json",
+  "title": "ApprovalRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "tenant_id",
+    "requester_principal_id",
+    "capability_id",
+    "status",
+    "reason_code",
+    "correlation_id",
+    "created_at"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "https://schemas.jixia.dev/v1/approval-request-id.schema.json"
+    },
+    "tenant_id": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+    },
+    "space_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/space-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "requester_principal_id": {
+      "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+    },
+    "capability_id": {
+      "$ref": "https://schemas.jixia.dev/v1/capability-id.schema.json"
+    },
+    "resource_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/resource-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "approved",
+        "rejected",
+        "expired"
+      ]
+    },
+    "reason_code": {
+      "$ref": "https://schemas.jixia.dev/v1/reason-code.schema.json"
+    },
+    "correlation_id": {
+      "$ref": "https://schemas.jixia.dev/v1/uuid-string.schema.json"
+    },
+    "created_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "decided_at": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decided_by_principal_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

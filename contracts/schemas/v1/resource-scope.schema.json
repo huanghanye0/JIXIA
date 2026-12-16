@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/resource-scope.schema.json",
+  "title": "ResourceScope",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "tenant_id"
+      ],
+      "properties": {
+        "kind": {
+          "const": "tenant"
+        },
+        "tenant_id": {
+          "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "tenant_id",
+        "organization_id"
+      ],
+      "properties": {
+        "kind": {
+          "const": "organization"
+        },
+        "tenant_id": {
+          "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+        },
+        "organization_id": {
+          "$ref": "https://schemas.jixia.dev/v1/organization-id.schema.json"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "tenant_id",
+        "organization_id",
+        "space_id"
+      ],
+      "properties": {
+        "kind": {
+          "const": "space"
+        },
+        "tenant_id": {
+          "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+        },
+        "organization_id": {
+          "$ref": "https://schemas.jixia.dev/v1/organization-id.schema.json"
+        },
+        "space_id": {
+          "$ref": "https://schemas.jixia.dev/v1/space-id.schema.json"
+        }
+      }
+    }
+  ]
+}

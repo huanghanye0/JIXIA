@@ -18,3 +18,9 @@ node_modules/
 
 # Logs
 *.log
+
+# Python and local tool caches
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
