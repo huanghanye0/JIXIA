@@ -91,9 +91,9 @@ criterion may be skipped, weakened or replaced by prose.
 - [ ] CI has exactly four jobs with frozen identifiers and names:
       `rust-contracts-and-deny`, `postgres19-rls-verify`,
       `openapi-ts-zod-parity`, `spec-static-guardrails`.
-- [ ] CI uses `postgres:19-alpine3.25`, `actions/checkout@v4`,
-      `actions/setup-node@v4`, `pnpm/action-setup@v4` and a Rust toolchain
-      setup action.
+- [ ] CI uses `postgres:19-alpine3.25`, a SHA-256 aware manual git checkout
+      (`git init --object-format=sha256`), `actions/setup-node@v4`,
+      `pnpm/action-setup@v4` and a Rust toolchain setup action.
 - [ ] Branch is pushed from an isolated worktree and a pull request targets
       `main` without merging it.
 

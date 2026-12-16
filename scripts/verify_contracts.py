@@ -564,7 +564,10 @@ def check_ci(failures: list[str]) -> None:
         failures.append(f"CI jobs mismatch: expected {EXPECTED_CI_JOBS}, found {jobs}")
     required_snippets = [
         "postgres:19-alpine3.25",
-        "actions/checkout@v4",
+        "git init --object-format=sha256",
+        "git remote add origin",
+        "git fetch --depth=1 --no-tags origin",
+        "git checkout --detach refs/remotes/origin/ci",
         "actions/setup-node@v4",
         "pnpm/action-setup@v4",
         "dtolnay/rust-toolchain@stable",
@@ -587,6 +590,10 @@ def check_ci(failures: list[str]) -> None:
     for snippet in required_snippets:
         if snippet not in text:
             failures.append(f"ci.yml missing required step/snippet: {snippet}")
+    if "actions/checkout@" in text:
+        failures.append("ci.yml must use SHA-256 aware manual checkout, not actions/checkout")
+    if text.count("git init --object-format=sha256") != 4:
+        failures.append("ci.yml must initialize SHA-256 git in all four jobs")
     if "pull_request:" not in text or "push:" not in text:
         failures.append("ci.yml must trigger on push and pull_request")
 
