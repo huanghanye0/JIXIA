@@ -132,3 +132,57 @@ jobs:
           python-version: "3.13"
       - name: Run contract and specification guardrails
         run: python scripts/verify_contracts.py
+
+  wave0-runtime-integration:
+    name: Phase 1 Runtime Integration, Concurrency RLS and Live Contract Differential
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine3.25
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: jixia_wave0_verify
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d jixia_wave0_verify"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      postgres-baseline:
+        image: postgres:19-alpine3.25
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: jixia_baseline
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d jixia_baseline"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Checkout repository (SHA-256 object format)
+        run: |
+          git init --object-format=sha256
+          git remote add origin \
+            "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 --no-tags origin \
+            "+${{ github.ref }}:refs/remotes/origin/ci"
+          git checkout --detach refs/remotes/origin/ci
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify migration baseline and runtime support SQL
+        run: |
+          python scripts/verify_contracts.py
+          python scripts/test_verify_contracts.py
+          sha256sum contracts/database/v1/core-schema.sql migrations/0001_core_schema.sql migrations/0002_wave0_runtime_support.sql
+      - name: Run PostgreSQL 19 runtime integration tests
+        env:
+          JIXIA_APP_PASSWORD: wave0_app_password
+          MIGRATOR_DATABASE_URL: postgres://postgres:postgres@localhost:5432/jixia_wave0_verify
+          DATABASE_URL: postgres://jixia_app:wave0_app_password@localhost:5432/jixia_wave0_verify
+          BASELINE_DATABASE_URL: postgres://postgres:postgres@localhost:5433/jixia_baseline
+        run: cargo test -p jixia-kernel -p jixia-server -- --nocapture

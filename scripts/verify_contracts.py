@@ -6,6 +6,7 @@ Stdlib only. Exits 0 only when every contract, guardrail and index check passes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -85,11 +86,20 @@ ADR_FILES = [
     "docs/decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md",
 ]
 
+EXPECTED_WORKSPACE_MEMBERS = [
+    "crates/contracts",
+    "crates/kernel-boundary",
+    "crates/domain-identity",
+    "crates/kernel",
+    "apps/server",
+]
+
 EXPECTED_CI_JOBS = {
     "rust-contracts-and-deny": "Rust Contracts, Typestate compile_fail, PBT, Clippy and Cargo-Deny",
     "postgres19-rls-verify": "PostgreSQL 19 Core Schema DDL, Fail-Closed FORCE RLS and Mutation Gate",
     "openapi-ts-zod-parity": "OpenAPI 3.1, TypeScript/Zod Codegen and Three-Way Differential Gate",
     "spec-static-guardrails": "Foundation Spec Static Integrity, Link, Language and Guardrail Check",
+    "wave0-runtime-integration": "Phase 1 Runtime Integration, Concurrency RLS and Live Contract Differential",
 }
 
 EXPECTED_ERROR_CODES = [
@@ -505,6 +515,10 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
         "packages/api-client/src/generated/openapi.d.ts",
         "packages/api-client/scripts/differential.ts",
         "scripts/verify_contracts.py", "contracts/fixtures/boundary/cases.jsonl",
+        "docker-compose.yml", "migrations/0001_core_schema.sql",
+        "migrations/0002_wave0_runtime_support.sql",
+        "crates/domain-identity/Cargo.toml", "crates/kernel/Cargo.toml",
+        "apps/server/Cargo.toml",
     ] + EXPECTED_CORE_DOCS + ADR_FILES
     for item in required_files:
         if not (ROOT / item).is_file():
@@ -548,6 +562,378 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
             if not re.search(rf"^##\s+{section}\b", text, re.MULTILINE):
                 failures.append(f"{adr} missing section: {section}")
 
+
+def split_sql_statements(text: str) -> list[str]:
+    statements: list[str] = []
+    buffer: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        next_char = text[index + 1] if index + 1 < length else ""
+        if char == "'":
+            buffer.append(char)
+            index += 1
+            while index < length:
+                current = text[index]
+                buffer.append(current)
+                index += 1
+                if current == "'":
+                    if index < length and text[index] == "'":
+                        buffer.append("'")
+                        index += 1
+                    else:
+                        break
+            continue
+        if char == '"':
+            buffer.append(char)
+            index += 1
+            while index < length:
+                current = text[index]
+                buffer.append(current)
+                index += 1
+                if current == '"':
+                    if index < length and text[index] == '"':
+                        buffer.append('"')
+                        index += 1
+                    else:
+                        break
+            continue
+        if char == "-" and next_char == "-":
+            index += 2
+            while index < length and text[index] not in "\r\n":
+                index += 1
+            buffer.append(" ")
+            continue
+        if char == "/" and next_char == "*":
+            index += 2
+            while index + 1 < length and not (text[index] == "*" and text[index + 1] == "/"):
+                index += 1
+            index = min(index + 2, length)
+            buffer.append(" ")
+            continue
+        if char == "$":
+            tag_match = re.match(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$", text[index:])
+            if tag_match:
+                tag = tag_match.group(0)
+                buffer.append(tag)
+                index += len(tag)
+                end_tag = text.find(tag, index)
+                if end_tag == -1:
+                    buffer.append(text[index:])
+                    index = length
+                    break
+                buffer.append(text[index : end_tag + len(tag)])
+                index = end_tag + len(tag)
+                continue
+        if char == ";":
+            statement = re.sub(r"\s+", " ", "".join(buffer)).strip()
+            if statement:
+                statements.append(statement)
+            buffer = []
+            index += 1
+            continue
+        buffer.append(char)
+        index += 1
+    tail = re.sub(r"\s+", " ", "".join(buffer)).strip()
+    if tail:
+        statements.append(tail)
+    return statements
+
+
+def normalize_sql_signature(raw: str) -> str:
+    return re.sub(r"\s+", "", raw.lower())
+
+
+def parse_grant_statement(statement: str) -> list[tuple[str, str, str, str]]:
+    match = re.match(
+        r"^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+(.+?)(?:\s+WITH\s+GRANT\s+OPTION)?\s*$",
+        statement,
+        re.IGNORECASE,
+    )
+    if not match:
+        raise ValueError("unrecognized GRANT syntax")
+    privileges = [
+        re.sub(r"\s+", " ", item.strip()).upper()
+        for item in match.group(1).split(",")
+        if item.strip()
+    ]
+    if not privileges:
+        raise ValueError("GRANT without privileges")
+    target = match.group(2).strip()
+    schema_match = re.fullmatch(r"SCHEMA\s+([A-Za-z_][A-Za-z0-9_]*)", target, re.IGNORECASE)
+    if schema_match:
+        object_kind = "SCHEMA"
+        object_name = schema_match.group(1).lower()
+    else:
+        function_match = re.fullmatch(r"FUNCTION\s+(.+)", target, re.IGNORECASE)
+        if function_match:
+            object_kind = "FUNCTION"
+            object_name = normalize_sql_signature(function_match.group(1))
+        else:
+            table_target = re.sub(r"^TABLE\s+", "", target, flags=re.IGNORECASE).strip()
+            table_match = re.fullmatch(
+                r"([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)",
+                table_target,
+            )
+            if table_match is None:
+                raise ValueError("unrecognized GRANT target")
+            object_kind = "TABLE"
+            object_name = f"{table_match.group(1).lower()}.{table_match.group(2).lower()}"
+    roles = [role.strip().strip('"').lower() for role in match.group(3).split(",") if role.strip()]
+    if not roles:
+        raise ValueError("GRANT without grantee")
+    return [
+        (role, object_kind, object_name, privilege)
+        for role in roles
+        for privilege in privileges
+    ]
+
+
+def check_migrations(failures: list[str]) -> None:
+    compose = ROOT / "docker-compose.yml"
+    if not compose.is_file():
+        failures.append("missing docker-compose.yml")
+    else:
+        compose_text = compose.read_text(encoding="utf-8")
+        if "postgres:19-alpine3.25" not in compose_text:
+            failures.append("docker-compose.yml must use postgres:19-alpine3.25")
+        for forbidden in FORBIDDEN_DB_TAGS:
+            if forbidden in compose_text.lower():
+                failures.append("docker-compose.yml contains forbidden database tag")
+
+    core_path = ROOT / "contracts/database/v1/core-schema.sql"
+    migration_path = ROOT / "migrations/0001_core_schema.sql"
+    if not core_path.is_file() or not migration_path.is_file():
+        failures.append("missing core schema or migration 0001")
+    else:
+        def normalized_lines(text: str) -> list[str]:
+            return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+        core_lines = normalized_lines(core_path.read_text(encoding="utf-8"))
+        begin_indices = [i for i, line in enumerate(core_lines) if line.strip() == "BEGIN;"]
+        commit_indices = [i for i, line in enumerate(core_lines) if line.strip() == "COMMIT;"]
+        if len(begin_indices) != 1 or len(commit_indices) != 1:
+            failures.append("contracts/database/v1/core-schema.sql must contain one BEGIN; and one COMMIT;")
+            contract_body = None
+        else:
+            drop = {begin_indices[0], commit_indices[0]}
+            contract_body = "\n".join(line for i, line in enumerate(core_lines) if i not in drop)
+
+        migration_lines = normalized_lines(migration_path.read_text(encoding="utf-8"))
+        if any(line.strip() in ("BEGIN;", "COMMIT;") for line in migration_lines):
+            failures.append("migrations/0001_core_schema.sql must not contain BEGIN; or COMMIT;")
+            migration_body = None
+        else:
+            migration_body = "\n".join(migration_lines)
+        if contract_body is not None and migration_body is not None:
+            contract_hash = hashlib.sha256(contract_body.encode("utf-8")).hexdigest()
+            migration_hash = hashlib.sha256(migration_body.encode("utf-8")).hexdigest()
+            if contract_hash != migration_hash:
+                failures.append(
+                    "migrations/0001_core_schema.sql drifted from contracts/database/v1/core-schema.sql: "
+                    f"contract={contract_hash} migration={migration_hash}"
+                )
+
+    runtime_path = ROOT / "migrations/0002_wave0_runtime_support.sql"
+    if not runtime_path.is_file():
+        failures.append("missing migrations/0002_wave0_runtime_support.sql")
+        return
+    runtime_text = runtime_path.read_text(encoding="utf-8")
+    flattened = re.sub(r"\s+", " ", runtime_text).lower()
+    required_fragments = [
+        "CREATE SCHEMA runtime;",
+        "CREATE TABLE runtime.auth_sessions (",
+        "token_hash BYTEA NOT NULL CHECK (octet_length(token_hash) = 32)",
+        "ALTER TABLE runtime.auth_sessions ENABLE ROW LEVEL SECURITY;",
+        "ALTER TABLE runtime.auth_sessions FORCE ROW LEVEL SECURITY;",
+        "CREATE POLICY tenant_isolation ON runtime.auth_sessions",
+        "CREATE TABLE runtime.idempotency_keys (",
+        "CHECK (idempotency_key ~ '^[\\x21-\\x7E]{1,128}$')",
+        "ALTER TABLE runtime.idempotency_keys ENABLE ROW LEVEL SECURITY;",
+        "ALTER TABLE runtime.idempotency_keys FORCE ROW LEVEL SECURITY;",
+        "CREATE POLICY idempotency_scope_isolation ON runtime.idempotency_keys",
+    ]
+    for fragment in required_fragments:
+        if fragment.lower() not in flattened:
+            failures.append(f"0002_wave0_runtime_support.sql missing invariant fragment: {fragment}")
+
+    statements = split_sql_statements(runtime_text)
+    allowed_statement_patterns = [
+        r"^CREATE\s+ROLE\b",
+        r"^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b",
+        r"^CREATE\s+SCHEMA\b",
+        r"^CREATE\s+TABLE\b",
+        r"^CREATE\s+INDEX\b",
+        r"^CREATE\s+POLICY\b",
+        r"^ALTER\s+FUNCTION\b",
+        r"^ALTER\s+TABLE\b",
+        r"^GRANT\b",
+        r"^REVOKE\b",
+    ]
+    for statement in statements:
+        if not any(re.match(pattern, statement, re.IGNORECASE) for pattern in allowed_statement_patterns):
+            failures.append(
+                "0002_wave0_runtime_support.sql contains an unexpected statement: "
+                + statement[:80]
+            )
+
+    role_statements = [
+        statement
+        for statement in statements
+        if re.match(r"^CREATE\s+ROLE\b", statement, re.IGNORECASE)
+    ]
+    expected_role_attributes = {
+        "NOSUPERUSER",
+        "NOCREATEDB",
+        "NOCREATEROLE",
+        "BYPASSRLS",
+        "NOLOGIN",
+    }
+    if len(role_statements) != 1:
+        failures.append(
+            "0002_wave0_runtime_support.sql must declare exactly one CREATE ROLE, "
+            f"found {len(role_statements)}"
+        )
+    else:
+        role_match = re.match(r"^CREATE\s+ROLE\s+(\S+)(.*)$", role_statements[0], re.IGNORECASE)
+        if role_match is None or role_match.group(1).strip('"').lower() != "jixia_auth_lookup":
+            failures.append("jixia_auth_lookup role declaration is malformed or renamed")
+        else:
+            attributes = set(role_match.group(2).upper().split())
+            if attributes != expected_role_attributes:
+                failures.append(
+                    "jixia_auth_lookup role attributes must be exactly "
+                    f"{sorted(expected_role_attributes)}, found {sorted(attributes)}"
+                )
+
+    function_statements = [
+        statement
+        for statement in statements
+        if re.match(r"^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b", statement, re.IGNORECASE)
+    ]
+    expected_function_names = ["core.lookup_tenant_by_id", "core.lookup_tenant_by_slug"]
+    found_function_names: list[str] = []
+    for statement in function_statements:
+        header = re.match(
+            r"^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([A-Za-z_][A-Za-z0-9_.]*)\s*\(",
+            statement,
+            re.IGNORECASE,
+        )
+        if header is None:
+            failures.append("0002_wave0_runtime_support.sql has an unparseable CREATE FUNCTION")
+            continue
+        found_function_names.append(header.group(1).lower())
+        if not re.search(r"\bSECURITY\s+DEFINER\b", statement, re.IGNORECASE):
+            failures.append(f"function {header.group(1)} must be SECURITY DEFINER")
+        if not re.search(r"\bSET\s+search_path\s*=\s*pg_catalog\b", statement, re.IGNORECASE):
+            failures.append(f"function {header.group(1)} must set search_path = pg_catalog")
+    if len(function_statements) != 2:
+        failures.append(
+            "0002_wave0_runtime_support.sql must declare exactly two functions "
+            f"(case-insensitive), found {len(function_statements)}"
+        )
+    if sorted(found_function_names) != expected_function_names:
+        failures.append(
+            "0002_wave0_runtime_support.sql function set mismatch: "
+            f"found {sorted(found_function_names)}"
+        )
+    if len(re.findall(r"\bSECURITY\s+DEFINER\b", " ".join(statements), re.IGNORECASE)) != 2:
+        failures.append(
+            "0002_wave0_runtime_support.sql must contain exactly two SECURITY DEFINER clauses"
+        )
+
+    expected_owner_alters = [
+        ("core.lookup_tenant_by_id(core.jixia_uuidv7)", "jixia_auth_lookup"),
+        ("core.lookup_tenant_by_slug(text)", "jixia_auth_lookup"),
+    ]
+    actual_owner_alters: list[tuple[str, str]] = []
+    for statement in statements:
+        if not re.match(r"^ALTER\s+FUNCTION\b", statement, re.IGNORECASE):
+            continue
+        owner_match = re.match(
+            r"^ALTER\s+FUNCTION\s+(.+?)\s+OWNER\s+TO\s+([A-Za-z_][A-Za-z0-9_]*)\s*$",
+            statement,
+            re.IGNORECASE,
+        )
+        if owner_match is None:
+            failures.append("unparseable ALTER FUNCTION OWNER statement in 0002 migration")
+            continue
+        actual_owner_alters.append(
+            (
+                normalize_sql_signature(owner_match.group(1)),
+                owner_match.group(2).lower(),
+            )
+        )
+    if sorted(actual_owner_alters) != expected_owner_alters:
+        failures.append(
+            "0002_wave0_runtime_support.sql function ownership mismatch: "
+            f"found {sorted(actual_owner_alters)}"
+        )
+
+    expected_revokes = [
+        ("core.lookup_tenant_by_id(core.jixia_uuidv7)", "PUBLIC"),
+        ("core.lookup_tenant_by_slug(text)", "PUBLIC"),
+    ]
+    actual_revokes: list[tuple[str, str]] = []
+    for statement in statements:
+        if not re.match(r"^REVOKE\b", statement, re.IGNORECASE):
+            continue
+        revoke_match = re.match(
+            r"^REVOKE\s+ALL(?:\s+PRIVILEGES)?\s+ON\s+FUNCTION\s+(.+?)\s+FROM\s+(.+?)\s*$",
+            statement,
+            re.IGNORECASE,
+        )
+        if revoke_match is None:
+            failures.append("unparseable REVOKE statement in 0002 migration")
+            continue
+        function_name = normalize_sql_signature(revoke_match.group(1))
+        for grantee in revoke_match.group(2).split(","):
+            cleaned = grantee.strip().strip('"').upper()
+            if cleaned:
+                actual_revokes.append((function_name, cleaned))
+    if sorted(actual_revokes) != expected_revokes:
+        failures.append(
+            "0002_wave0_runtime_support.sql function REVOKE set mismatch: "
+            f"found {sorted(actual_revokes)}"
+        )
+
+    expected_grants = {
+        ("jixia_auth_lookup", "SCHEMA", "core", "USAGE"),
+        ("jixia_auth_lookup", "TABLE", "core.tenants", "SELECT"),
+        ("jixia_app", "FUNCTION", "core.lookup_tenant_by_slug(text)", "EXECUTE"),
+        ("jixia_app", "FUNCTION", "core.lookup_tenant_by_id(core.jixia_uuidv7)", "EXECUTE"),
+        ("jixia_app", "SCHEMA", "runtime", "USAGE"),
+        ("jixia_app", "TABLE", "runtime.auth_sessions", "SELECT"),
+        ("jixia_app", "TABLE", "runtime.auth_sessions", "INSERT"),
+        ("jixia_app", "TABLE", "runtime.auth_sessions", "UPDATE"),
+        ("jixia_app", "TABLE", "runtime.idempotency_keys", "SELECT"),
+        ("jixia_app", "TABLE", "runtime.idempotency_keys", "INSERT"),
+        ("jixia_app", "TABLE", "runtime.idempotency_keys", "DELETE"),
+    }
+    actual_grants: list[tuple[str, str, str, str]] = []
+    for statement in statements:
+        if not re.match(r"^GRANT\b", statement, re.IGNORECASE):
+            continue
+        if re.search(r"\bWITH\s+GRANT\s+OPTION\b", statement, re.IGNORECASE):
+            failures.append("GRANT ... WITH GRANT OPTION is forbidden in 0002 migration")
+        try:
+            actual_grants.extend(parse_grant_statement(statement))
+        except ValueError as error:
+            failures.append(f"unparseable GRANT statement in 0002 migration: {error}")
+    actual_grant_set = set(actual_grants)
+    if len(actual_grants) != len(actual_grant_set) or actual_grant_set != expected_grants:
+        missing = sorted(expected_grants - actual_grant_set)
+        extra = sorted(actual_grant_set - expected_grants)
+        failures.append(
+            "0002_wave0_runtime_support.sql GRANT set mismatch: "
+            f"missing={missing} extra={extra}"
+        )
+
+    if re.search(r"\bPASSWORD\b", runtime_text, re.IGNORECASE):
+        failures.append("migration SQL must not contain hardcoded passwords")
+    if re.search(r"\b(?:BEGIN|COMMIT)\s*;", runtime_text, re.IGNORECASE):
+        failures.append("migrations must not contain explicit BEGIN/COMMIT; SQLx wraps transactions")
 
 def check_ci(failures: list[str]) -> None:
     path = ROOT / ".github/workflows/ci.yml"
@@ -601,15 +987,24 @@ def check_ci(failures: list[str]) -> None:
         "pnpm --filter @jixia/api-client run typecheck",
         "pnpm --filter @jixia/api-client run test:differential",
         "python scripts/verify_contracts.py",
+        "python scripts/test_verify_contracts.py",
         "branches: [main]",
+        "wave0-runtime-integration",
+        "Phase 1 Runtime Integration, Concurrency RLS and Live Contract Differential",
+        "MIGRATOR_DATABASE_URL",
+        "BASELINE_DATABASE_URL",
+        "JIXIA_APP_PASSWORD",
+        "migrations/0001_core_schema.sql",
+        "migrations/0002_wave0_runtime_support.sql",
+        "cargo test -p jixia-kernel -p jixia-server",
     ]
     for snippet in required_snippets:
         if snippet not in text:
             failures.append(f"ci.yml missing required step/snippet: {snippet}")
     if "actions/checkout@" in text:
         failures.append("ci.yml must use SHA-256 aware manual checkout, not actions/checkout")
-    if text.count("git init --object-format=sha256") != 4:
-        failures.append("ci.yml must initialize SHA-256 git in all four jobs")
+    if text.count("git init --object-format=sha256") != 5:
+        failures.append("ci.yml must initialize SHA-256 git in all five jobs")
     if "pull_request:" not in text or "push:" not in text:
         failures.append("ci.yml must trigger on push and pull_request")
 
@@ -967,7 +1362,12 @@ def walk_toml_dependencies(node, path_desc: str, failures: list[str]) -> None:
 
 
 def check_rust_and_deps(failures: list[str]) -> None:
-    cargo_files = [ROOT / "Cargo.toml"] + sorted((ROOT / "crates").glob("*/Cargo.toml"))
+    cargo_files = (
+        [ROOT / "Cargo.toml"]
+        + sorted((ROOT / "crates").glob("*/Cargo.toml"))
+        + sorted((ROOT / "apps").glob("*/Cargo.toml"))
+    )
+    parsed_manifests: dict[str, dict] = {}
     for cargo_file in cargo_files:
         if not cargo_file.is_file():
             failures.append(f"missing {rel(cargo_file)}")
@@ -978,9 +1378,21 @@ def check_rust_and_deps(failures: list[str]) -> None:
         except tomllib.TOMLDecodeError as error:
             failures.append(f"invalid TOML {rel(cargo_file)}: {error}")
             continue
+        parsed_manifests[rel(cargo_file)] = data
         walk_toml_dependencies(data, rel(cargo_file), failures)
         if "chrono" in text.lower():
             failures.append(f"chrono mention found in {rel(cargo_file)}")
+
+    for member in EXPECTED_WORKSPACE_MEMBERS:
+        manifest_key = f"{member}/Cargo.toml"
+        data = parsed_manifests.get(manifest_key)
+        if data is None:
+            failures.append(f"missing workspace member manifest {manifest_key}")
+            continue
+        if data.get("package", {}).get("publish") is not False:
+            failures.append(f"{member} must set publish = false")
+        if data.get("lints", {}).get("workspace") is not True:
+            failures.append(f"{member} must inherit workspace lints")
 
     lock_path = ROOT / "Cargo.lock"
     if not lock_path.is_file():
@@ -1008,7 +1420,7 @@ def check_rust_and_deps(failures: list[str]) -> None:
         except tomllib.TOMLDecodeError:
             root_data = {}
         members = root_data.get("workspace", {}).get("members", [])
-        if members != ["crates/contracts", "crates/kernel-boundary"]:
+        if members != EXPECTED_WORKSPACE_MEMBERS:
             failures.append(f"workspace members mismatch: {members}")
         rust_lints = root_data.get("workspace", {}).get("lints", {}).get("rust", {})
         if rust_lints.get("unsafe_code") != "forbid":
@@ -1035,20 +1447,79 @@ def check_rust_and_deps(failures: list[str]) -> None:
         deps = set(data.get("dependencies", {}).keys())
         if deps != {"jixia-contracts"}:
             failures.append(f"crates/kernel-boundary dependencies must be only jixia-contracts, found {sorted(deps)}")
+        if data.get("lints", {}).get("workspace") is not True:
+            failures.append("crates/kernel-boundary must inherit workspace lints")
+
+    domain_manifest = parsed_manifests.get("crates/domain-identity/Cargo.toml")
+    if domain_manifest is not None:
+        deps = set(domain_manifest.get("dependencies", {}).keys())
+        expected_domain_deps = {"jixia-contracts", "jixia-kernel-boundary", "thiserror"}
+        if deps != expected_domain_deps:
+            failures.append(
+                f"crates/domain-identity production dependencies must be exactly {sorted(expected_domain_deps)}, found {sorted(deps)}"
+            )
+    kernel_manifest = parsed_manifests.get("crates/kernel/Cargo.toml")
+    if kernel_manifest is not None:
+        deps = set(kernel_manifest.get("dependencies", {}).keys())
+        dev_deps = set(kernel_manifest.get("dev-dependencies", {}).keys())
+        allowed_kernel = {
+            "jixia-contracts", "jixia-kernel-boundary", "jixia-domain-identity",
+            "sqlx", "jiff", "jiff-sqlx", "uuid", "serde_json", "thiserror",
+        }
+        if not deps <= allowed_kernel:
+            failures.append(f"crates/kernel production dependencies not allowed: {sorted(deps - allowed_kernel)}")
+        if "sqlx" not in deps or "jiff-sqlx" not in deps:
+            failures.append("crates/kernel must depend on sqlx and jiff-sqlx")
+        if not dev_deps <= {"proptest"}:
+            failures.append(f"crates/kernel dev dependencies not allowed: {sorted(dev_deps - {'proptest'})}")
+    server_manifest = parsed_manifests.get("apps/server/Cargo.toml")
+    if server_manifest is not None:
+        deps = set(server_manifest.get("dependencies", {}).keys())
+        forbidden_server = {"sqlx", "jiff-sqlx", "jixia-contracts", "jixia-kernel-boundary"}
+        if deps & forbidden_server:
+            failures.append(f"apps/server must not define forbidden dependencies: {sorted(deps & forbidden_server)}")
+        for required_dep in ["axum", "tokio", "secrecy", "tracing", "tracing-subscriber", "thiserror"]:
+            if required_dep not in deps:
+                failures.append(f"apps/server missing required dependency {required_dep}")
+        server_sources = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted((ROOT / "apps/server/src").glob("*.rs"))
+        )
+        if "SecretString" not in server_sources:
+            failures.append("apps/server configuration must use secrecy::SecretString")
 
     pop_blocks = 0
-    for path in sorted((ROOT / "crates").rglob("*.rs")):
+    boundary_pop_blocks = 0
+    kernel_pop_blocks = 0
+    rust_roots = [ROOT / "crates", ROOT / "apps"]
+    rust_paths = sorted(path for root in rust_roots for path in root.rglob("*.rs"))
+    for path in rust_paths:
         text = path.read_text(encoding="utf-8")
         if re.search(r"#\[\s*(allow|expect)\s*\(", text):
             failures.append(f"forbidden lint escape attribute in {rel(path)}")
         if re.search(r"\bunsafe\s+(fn|impl|trait|extern|\{)", text):
             failures.append(f"forbidden unsafe code in {rel(path)}")
-        if path.parts[-2] == "src" and re.search(r"\.(unwrap|expect)\s*\(", text):
+        is_production_source = "src" in path.parts and path.suffix == ".rs"
+        if is_production_source and re.search(r"\.(unwrap|expect)\s*\(", text):
             failures.append(f"forbidden unwrap/expect in production source {rel(path)}")
-        if path.parts[-2] == "src":
-            pop_blocks += text.count("```compile_fail")
-    if pop_blocks < 3:
-        failures.append(f"kernel-boundary must contain at least 3 compile_fail doctests, found {pop_blocks}")
+        if is_production_source:
+            count = text.count("```compile_fail")
+            pop_blocks += count
+            rel_path = rel(path)
+            if rel_path.startswith("crates/kernel-boundary/"):
+                boundary_pop_blocks += count
+            if rel_path.startswith("crates/kernel/"):
+                kernel_pop_blocks += count
+    if boundary_pop_blocks < 3:
+        failures.append(
+            f"kernel-boundary must contain at least 3 compile_fail doctests, found {boundary_pop_blocks}"
+        )
+    if kernel_pop_blocks < 2:
+        failures.append(
+            f"crates/kernel must contain at least 2 compile_fail doctests, found {kernel_pop_blocks}"
+        )
+    if pop_blocks < 5:
+        failures.append(f"workspace must contain at least 5 compile_fail doctests, found {pop_blocks}")
 
 
 def check_prefixes_and_ids(failures: list[str]) -> None:
@@ -1121,6 +1592,7 @@ def check_api_client(failures: list[str]) -> None:
 def main() -> int:
     failures: list[str] = []
     check_core_schema(failures)
+    check_migrations(failures)
     check_language_and_db_tag(failures)
     link_map = check_markdown_links(failures)
     check_foundation_index(failures, link_map)

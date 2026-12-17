@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/contracts", "crates/kernel-boundary"]
+members = [
+  "crates/contracts",
+  "crates/kernel-boundary",
+  "crates/domain-identity",
+  "crates/kernel",
+  "apps/server",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,8 +17,20 @@ repository = "https://github.com/huanghanye0/JIXIA"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-jiff = "0.2"
+jiff = "1.1"
+jiff-sqlx = { version = "1.0", features = ["postgres"] }
 uuid = { version = "1", features = ["v7"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "json", "migrate"] }
+axum = { version = "0.8", features = ["json", "tokio", "http1", "matched-path", "original-uri"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["trace", "request-id", "sensitive-headers", "limit", "timeout", "catch-panic", "propagate-header"] }
+http = "1"
+http-body-util = "0.1"
+secrecy = "0.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+thiserror = "2"
 proptest = "1"
 jsonschema = { version = "0.37", default-features = false }
 serde_yaml = "0.9"
