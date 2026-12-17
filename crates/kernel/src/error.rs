@@ -12,6 +12,8 @@ pub enum KernelError {
     UnsupportedPostgresVersion { found: i32 },
     #[error("database role policy violation: {detail}")]
     RolePolicyViolation { detail: String },
+    #[error("readiness probe timed out")]
+    ReadinessTimeout,
     #[error("tenant binding mismatch: expected {expected}, found {found:?}")]
     TenantBindingMismatch {
         expected: String,

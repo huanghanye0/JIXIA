@@ -15,7 +15,7 @@ pub use error::KernelError;
 pub use migrations::run_migrations;
 pub use pool::{
     DbPools, MainTx, RuntimeHealth, AUDIT_POOL_MAX_CONNECTIONS, MAIN_POOL_MAX_CONNECTIONS,
-    MIN_POSTGRES_VERSION_NUM, REQUIRED_APP_ROLE,
+    MIN_POSTGRES_VERSION_NUM, READINESS_PROBE_TIMEOUT, REQUIRED_APP_ROLE,
 };
 pub use repositories::{
     insert_space, lookup_tenant_by_id, lookup_tenant_by_slug, visible_row_counts, NewSpace,

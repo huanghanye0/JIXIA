@@ -41,7 +41,8 @@ pub async fn run_migrations(migrator_url: &str) -> Result<(), KernelError> {
         .map_err(|error| {
             KernelError::InvalidConfiguration(format!("invalid migrator URL: {error}"))
         })?
-        .options([("search_path", "jixia_meta, core")]);
+        .options([("search_path", "jixia_meta, core")])
+        .disable_statement_logging();
     let mut connection = options.connect().await.map_err(|error| {
         KernelError::InvalidConfiguration(format!("migrator connection failed: {error}"))
     })?;

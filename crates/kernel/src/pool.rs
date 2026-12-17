@@ -11,6 +11,7 @@ pub const MAIN_POOL_MAX_CONNECTIONS: u32 = 10;
 pub const AUDIT_POOL_MAX_CONNECTIONS: u32 = 4;
 pub const MIN_POSTGRES_VERSION_NUM: i32 = 190_000;
 pub const REQUIRED_APP_ROLE: &str = "jixia_app";
+pub const READINESS_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,13 @@ impl DbPools {
     }
 
     pub async fn check_ready(&self) -> Result<RuntimeHealth, KernelError> {
+        match sqlx::__rt::timeout(READINESS_PROBE_TIMEOUT, self.check_ready_inner()).await {
+            Ok(result) => result,
+            Err(_) => Err(KernelError::ReadinessTimeout),
+        }
+    }
+
+    async fn check_ready_inner(&self) -> Result<RuntimeHealth, KernelError> {
         let main = verify_role_and_version(&self.main_pool, "main").await?;
         let audit = verify_role_and_version(&self.audit_pool, "audit").await?;
         if audit.server_version_num < MIN_POSTGRES_VERSION_NUM {

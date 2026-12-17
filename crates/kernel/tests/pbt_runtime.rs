@@ -57,6 +57,38 @@ fn is_valid_key_bytes(raw: &str) -> bool {
     !raw.is_empty() && raw.len() <= 128 && raw.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
+fn valid_idempotency_key_strategy() -> impl Strategy<Value = String> {
+    prop::collection::vec(0x21_u8..=0x7e_u8, 1..=128)
+        .prop_map(|bytes| bytes.into_iter().map(char::from).collect())
+}
+
+fn boundary_idempotency_key_strategy() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just(String::new()),
+        Just("!".to_owned()),
+        Just("a b".to_owned()),
+        Just("\u{7f}".to_owned()),
+        Just("\u{00e9}".to_owned()),
+        Just("x".repeat(127)),
+        Just("x".repeat(128)),
+        Just("x".repeat(129)),
+        Just("A".repeat(128)),
+    ]
+}
+
+fn arbitrary_idempotency_key_strategy() -> impl Strategy<Value = String> {
+    prop::collection::vec(any::<char>(), 0..=130)
+        .prop_map(|characters| characters.into_iter().collect())
+}
+
+fn idempotency_key_strategy() -> impl Strategy<Value = String> {
+    prop_oneof![
+        5 => valid_idempotency_key_strategy(),
+        2 => boundary_idempotency_key_strategy(),
+        2 => arbitrary_idempotency_key_strategy(),
+    ]
+}
+
 proptest! {
     #![proptest_config(pbt_config())]
     #[test]
@@ -98,12 +130,11 @@ proptest! {
     #![proptest_config(pbt_config())]
     #[test]
     fn pbt_idempotency_key_and_scope_invariants(
-        characters in prop::collection::vec(any::<char>(), 0..=130),
+        raw in idempotency_key_strategy(),
         bytes in proptest::array::uniform16(any::<u8>()),
         digest_bytes in proptest::array::uniform32(any::<u8>()),
     ) {
         announce("pbt_idempotency_key_and_scope_invariants");
-        let raw: String = characters.into_iter().collect();
         let expected_valid = is_valid_key_bytes(&raw);
         let parsed = IdempotencyKey::parse(&raw);
         prop_assert_eq!(parsed.is_ok(), expected_valid);
