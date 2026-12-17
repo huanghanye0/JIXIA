@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:19-alpine3.25
+    container_name: jixia-postgres19
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: jixia_runtime
+    ports:
+      - "55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d jixia_runtime"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - jixia-postgres19-data:/var/lib/postgresql/data
+
+volumes:
+  jixia-postgres19-data:

@@ -1,0 +1,24 @@
+#![forbid(unsafe_code)]
+
+//! Phase 1 Wave 0 runtime kernel: dual pools, SQLx migrations and the
+//! `PgTenantTx` typestate.
+
+pub mod audit;
+pub mod error;
+pub mod migrations;
+pub mod pool;
+pub mod repositories;
+pub mod tenant_tx;
+
+pub use audit::PgDeniedAuditSink;
+pub use error::KernelError;
+pub use migrations::run_migrations;
+pub use pool::{
+    DbPools, MainTx, RuntimeHealth, AUDIT_POOL_MAX_CONNECTIONS, MAIN_POOL_MAX_CONNECTIONS,
+    MIN_POSTGRES_VERSION_NUM, REQUIRED_APP_ROLE,
+};
+pub use repositories::{
+    insert_space, lookup_tenant_by_id, lookup_tenant_by_slug, visible_row_counts, NewSpace,
+    VisibleRowCounts, CORE_TABLES, RUNTIME_TABLES,
+};
+pub use tenant_tx::{tenant_config_value, PgTenantTx};

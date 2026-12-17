@@ -26,8 +26,12 @@ Phase 0 establishes the executable architecture baseline:
 - Static repository guardrails in `scripts/verify_contracts.py` and four
   frozen CI jobs in `.github/workflows/ci.yml`.
 
-Phase 0 intentionally contains no production runtime server, no database
-migration runtime and no frontend pages. Phase 1 execution starts from
+Phase 0 intentionally contained no production runtime server, no database
+migration runtime and no frontend pages. Phase 1 Wave 0 adds the minimal
+runtime scaffold in `apps/server`, `crates/kernel` and `crates/domain-identity`
+with SQLx PostgreSQL 19 migrations, dual main/audit pools and the `PgTenantTx`
+typestate; authentication endpoints, business modules and frontend pages remain
+out of scope for Wave 0. Phase 1 execution starts from
 [docs/plan/phase-1-task-breakdown.md](docs/plan/phase-1-task-breakdown.md).
 
 ## Quick verification
