@@ -178,9 +178,12 @@ WHERE p.tenant_id = $1
 ```
 
 Expected result: password hash verification succeeds and the response is
-`200` with the `Principal` DTO and a bearer token; an unknown tenant slug and a
-wrong password both return `401 UNAUTHENTICATED` with an identical problem
-shape.
+`200` with the strict `AuthSessionResponse`: `access_token`, `token_type`
+`"Bearer"`, `expires_at`, and the `Principal` DTO; login omits the optional
+`personal_organization` field. `POST /api/v1/auth/register` returns the same
+strict `AuthSessionResponse` and includes the atomically created
+`personal_organization`. An unknown tenant slug and a wrong password both
+return `401 UNAUTHENTICATED` with an identical problem shape.
 
 Negative counterexample: sending `X-Tenant-Id` of tenant B is ignored; the
 tenant is resolved only from the validated login slug or, after login, from the

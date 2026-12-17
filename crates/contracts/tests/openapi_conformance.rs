@@ -275,3 +275,180 @@ fn openapi_external_references_resolve_and_paths_cover_phase_one() {
         );
     }
 }
+
+fn operation_success_schema_ref(document: &Value, path: &str, status: &str) -> String {
+    let reference = document
+        .get("paths")
+        .and_then(|paths| paths.get(path))
+        .and_then(|item| item.get("post"))
+        .and_then(|operation| operation.get("responses"))
+        .and_then(|responses| responses.get(status))
+        .and_then(|response| response.get("content"))
+        .and_then(|content| content.get("application/json"))
+        .and_then(|media| media.get("schema"))
+        .and_then(|schema| schema.get("$ref"))
+        .and_then(Value::as_str);
+    match reference {
+        Some(reference) => reference.to_owned(),
+        None => panic!("operation {path} {status} lacks success schema ref"),
+    }
+}
+
+fn assert_nullable_ref(schema: &Value, expected_ref: &str, location: &str) {
+    let branches = match schema.get("anyOf").and_then(Value::as_array) {
+        Some(branches) => branches,
+        None => panic!("{location} must declare anyOf"),
+    };
+    let has_ref = branches
+        .iter()
+        .any(|branch| branch.get("$ref").and_then(Value::as_str) == Some(expected_ref));
+    let has_null = branches
+        .iter()
+        .any(|branch| branch.get("type").and_then(Value::as_str) == Some("null"));
+    assert!(has_ref, "{location} must allow {expected_ref}");
+    assert!(has_null, "{location} must allow null");
+    assert_eq!(
+        branches.len(),
+        2,
+        "{location} must contain exactly the ref and null branches"
+    );
+    assert!(
+        schema.get("$ref").is_none(),
+        "{location} must not be a bare non-nullable ref"
+    );
+}
+
+#[test]
+fn auth_session_and_system_provisioning_response_contracts_are_explicit() {
+    let document = load_openapi();
+    assert_eq!(
+        operation_success_schema_ref(&document, "/api/v1/auth/login", "200"),
+        "#/components/schemas/AuthSessionResponse"
+    );
+    assert_eq!(
+        operation_success_schema_ref(&document, "/api/v1/auth/register", "201"),
+        "#/components/schemas/AuthSessionResponse"
+    );
+    assert_eq!(
+        operation_success_schema_ref(&document, "/api/v1/system/tenants", "201"),
+        "#/components/schemas/SystemTenantCreateResponse"
+    );
+
+    let schemas = document
+        .pointer("/components/schemas")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("missing components.schemas"));
+
+    let auth = schemas
+        .get("AuthSessionResponse")
+        .unwrap_or_else(|| panic!("missing AuthSessionResponse component"));
+    assert_eq!(
+        auth.get("type").and_then(Value::as_str),
+        Some("object"),
+        "AuthSessionResponse must be an object"
+    );
+    assert_eq!(
+        auth.get("additionalProperties"),
+        Some(&Value::Bool(false)),
+        "AuthSessionResponse must set additionalProperties:false"
+    );
+    let auth_required: BTreeSet<&str> = auth
+        .get("required")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("AuthSessionResponse missing required list"))
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let expected_required: BTreeSet<&str> =
+        ["access_token", "token_type", "expires_at", "principal"]
+            .into_iter()
+            .collect();
+    assert_eq!(
+        auth_required, expected_required,
+        "AuthSessionResponse required fields drifted"
+    );
+    let auth_props = auth
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("AuthSessionResponse missing properties"));
+    assert_eq!(
+        auth_props
+            .get("access_token")
+            .and_then(|prop| prop.get("minLength"))
+            .and_then(Value::as_u64),
+        Some(1),
+        "AuthSessionResponse.access_token must be non-empty"
+    );
+    assert_eq!(
+        auth_props
+            .get("token_type")
+            .and_then(|prop| prop.get("const"))
+            .and_then(Value::as_str),
+        Some("Bearer"),
+        "AuthSessionResponse.token_type must be const Bearer"
+    );
+    assert_eq!(
+        auth_props
+            .get("expires_at")
+            .and_then(|prop| prop.get("$ref"))
+            .and_then(Value::as_str),
+        Some("#/components/schemas/UtcTimestamp"),
+        "AuthSessionResponse.expires_at must reference UtcTimestamp"
+    );
+    assert_eq!(
+        auth_props
+            .get("principal")
+            .and_then(|prop| prop.get("$ref"))
+            .and_then(Value::as_str),
+        Some("#/components/schemas/Principal"),
+        "AuthSessionResponse.principal must reference Principal"
+    );
+    assert_eq!(
+        auth_props
+            .get("personal_organization")
+            .and_then(|prop| prop.get("$ref"))
+            .and_then(Value::as_str),
+        Some("#/components/schemas/Organization"),
+        "AuthSessionResponse.personal_organization must reference Organization"
+    );
+
+    let system_response = schemas
+        .get("SystemTenantCreateResponse")
+        .unwrap_or_else(|| panic!("missing SystemTenantCreateResponse component"));
+    assert_eq!(
+        system_response.get("additionalProperties"),
+        Some(&Value::Bool(false)),
+        "SystemTenantCreateResponse must set additionalProperties:false"
+    );
+    let system_required: BTreeSet<&str> = system_response
+        .get("required")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("SystemTenantCreateResponse missing required list"))
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let expected_system_required: BTreeSet<&str> =
+        ["tenant", "personal_organization"].into_iter().collect();
+    assert_eq!(
+        system_required, expected_system_required,
+        "SystemTenantCreateResponse required fields drifted"
+    );
+    let system_props = system_response
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("SystemTenantCreateResponse missing properties"));
+    assert_nullable_ref(
+        system_props
+            .get("personal_organization")
+            .unwrap_or_else(|| panic!("missing personal_organization property")),
+        "#/components/schemas/Organization",
+        "SystemTenantCreateResponse.personal_organization",
+    );
+    assert_nullable_ref(
+        system_props
+            .get("initial_admin_principal")
+            .unwrap_or_else(|| panic!("missing initial_admin_principal property")),
+        "#/components/schemas/Principal",
+        "SystemTenantCreateResponse.initial_admin_principal",
+    );
+}

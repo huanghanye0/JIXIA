@@ -99,9 +99,11 @@ designated top-level crates:
 [bans]
 wildcards = "deny"
 allow-wildcard-paths = true
-wrappers = ["jixia-kernel", "jixia-server"]
 deny = [
   { crate = "chrono", reason = "chrono is permanently banned; use jiff and jiff-sqlx." },
+  { crate = "sqlx", wrappers = ["jixia-kernel"], reason = "SQLx is allowed only inside jixia-kernel." },
+  { crate = "axum", wrappers = ["jixia-server"], reason = "Axum is allowed only inside jixia-server." },
+  { crate = "tokio", wrappers = ["jixia-server"], reason = "Tokio is allowed only inside jixia-server." },
 ]
 ```
 

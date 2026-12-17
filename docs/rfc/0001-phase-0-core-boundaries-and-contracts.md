@@ -47,7 +47,7 @@ unrepresentable and every boundary has an automated gate.
 ### Scope
 
 Phase 0 delivers Foundation Specification v1.0, ten ADRs, the PostgreSQL 19
-DDL and RLS verification scripts, OpenAPI 3.1 and JSON Schema contracts, 1,768
+DDL and RLS verification scripts, OpenAPI 3.1 and JSON Schema contracts, 1,858
 boundary fixtures, zero-runtime-IO Rust crates, TypeScript/Zod generation and
 three-way differential testing, static guardrails and four CI jobs.
 

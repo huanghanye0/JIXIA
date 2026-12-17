@@ -1,6 +1,16 @@
 -- JIXIA OS PostgreSQL 19 fail-closed FORCE RLS verification.
 -- Run as the database superuser (postgres) with ON_ERROR_STOP=1.
 
+DO $$
+BEGIN
+  IF current_setting('server_version_num')::int < 190000 THEN
+    RAISE EXCEPTION 'PostgreSQL 19 or newer is required, found server_version_num=%',
+      current_setting('server_version_num');
+  END IF;
+  RAISE NOTICE 'server_version_num=% satisfies PostgreSQL 19 requirement',
+    current_setting('server_version_num');
+END $$;
+
 BEGIN;
 
 INSERT INTO core.tenants (id, slug, name, status, allow_self_registration) VALUES
@@ -77,6 +87,22 @@ COMMIT;
 
 DO $$
 DECLARE
+  generated_id uuid;
+  generated_id_text text;
+BEGIN
+  INSERT INTO core.tenants (slug, name)
+  VALUES ('default-uuidv7-probe', 'Default UUIDv7 Probe')
+  RETURNING id::text INTO generated_id_text;
+  generated_id := generated_id_text::uuid;
+  IF generated_id_text !~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' THEN
+    RAISE EXCEPTION 'DEFAULT uuidv7() produced invalid UUIDv7: %', generated_id_text;
+  END IF;
+  DELETE FROM core.tenants WHERE id = generated_id;
+  RAISE NOTICE 'DEFAULT uuidv7() insert passed core.jixia_uuidv7 domain validation: %', generated_id_text;
+END $$;
+
+DO $$
+DECLARE
   expected_tables TEXT[] := ARRAY[
     'tenants', 'principals', 'organizations', 'principal_credentials',
     'organization_memberships', 'spaces', 'space_memberships', 'space_policies',
@@ -92,6 +118,7 @@ DECLARE
   policy_check TEXT;
   table_count INTEGER;
   trigger_count INTEGER;
+  default_count INTEGER;
   role_super BOOLEAN;
   role_bypass BOOLEAN;
   role_createdb BOOLEAN;
@@ -104,6 +131,27 @@ BEGIN
   SELECT count(*) INTO table_count FROM pg_tables WHERE schemaname = 'public';
   IF table_count <> 0 THEN
     RAISE EXCEPTION 'public schema must contain no business tables, found %', table_count;
+  END IF;
+  SELECT count(*) INTO default_count
+  FROM pg_attrdef d
+  JOIN pg_class c ON c.oid = d.adrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.adnum
+  WHERE n.nspname = 'core'
+    AND c.relkind = 'r'
+    AND a.attname = 'id'
+    AND pg_get_expr(d.adbin, d.adrelid) ILIKE '%uuidv7()%';
+  IF default_count <> 16 THEN
+    RAISE EXCEPTION 'expected 16 core id defaults to use uuidv7(), found %', default_count;
+  END IF;
+  SELECT count(*) INTO default_count
+  FROM pg_attrdef d
+  JOIN pg_class c ON c.oid = d.adrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'core'
+    AND pg_get_expr(d.adbin, d.adrelid) ILIKE '%gen_random_uuid%';
+  IF default_count <> 0 THEN
+    RAISE EXCEPTION 'core schema must not use gen_random_uuid(), found % defaults', default_count;
   END IF;
   FOREACH table_name IN ARRAY expected_tables LOOP
     SELECT c.relrowsecurity, c.relforcerowsecurity INTO rls_enabled, rls_forced

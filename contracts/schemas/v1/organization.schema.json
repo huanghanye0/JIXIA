@@ -58,5 +58,26 @@
     "updated_at": {
       "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "organization_kind": {
+            "const": "personal"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "owner_principal_id"
+        ],
+        "properties": {
+          "owner_principal_id": {
+            "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+          }
+        }
+      }
+    }
+  ]
 }

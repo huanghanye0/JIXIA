@@ -42,7 +42,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Authenticate a principal in a tenant. */
+        /** Authenticate a principal in a tenant and issue a bearer session. */
         post: operations["login"];
         delete?: never;
         options?: never;
@@ -59,7 +59,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Self-register when tenant policy allows. */
+        /** Self-register when tenant policy allows and return a bearer session with the personal organization. */
         post: operations["register"];
         delete?: never;
         options?: never;
@@ -821,6 +821,19 @@ export interface components {
             correlation_id: components["schemas"]["UuidString"];
             event_id?: components["schemas"]["EventId"] | null;
         };
+        /**
+         * AuthSessionResponse
+         * @description Strict login and registration session response with bearer credential metadata.
+         */
+        AuthSessionResponse: {
+            access_token: string;
+            /** @constant */
+            token_type: "Bearer";
+            expires_at: components["schemas"]["UtcTimestamp"];
+            principal: components["schemas"]["Principal"];
+            /** @description Included when registration atomically creates the personal organization. */
+            personal_organization?: components["schemas"]["Organization"];
+        };
         /** CapabilityId */
         CapabilityId: string;
         /** CredentialId */
@@ -910,7 +923,7 @@ export interface components {
             status: "active" | "suspended" | "archived";
             created_at: components["schemas"]["UtcTimestamp"];
             updated_at: components["schemas"]["UtcTimestamp"];
-        };
+        } & unknown;
         /** OutboxEvent */
         OutboxEvent: {
             id: components["schemas"]["EventId"];
@@ -1088,6 +1101,17 @@ export interface components {
             updated_at: components["schemas"]["UtcTimestamp"];
             deleted_at?: components["schemas"]["UtcTimestamp"] | null;
         };
+        /**
+         * SystemTenantCreateResponse
+         * @description Strict system tenant provisioning response with optional admin and personal organization.
+         */
+        SystemTenantCreateResponse: {
+            tenant: components["schemas"]["Tenant"];
+            /** @description Returned only when initial_admin is supplied; otherwise null. */
+            personal_organization: components["schemas"]["Organization"] | null;
+            /** @description Returned only when initial_admin is supplied; otherwise null or omitted. */
+            initial_admin_principal?: components["schemas"]["Principal"] | null;
+        };
         /** TenantId */
         TenantId: string;
         /** Tenant */
@@ -1129,11 +1153,6 @@ export interface components {
             slug: string;
             name: string;
             initial_admin?: components["schemas"]["InitialAdmin"];
-        };
-        SystemTenantCreateResponse: {
-            tenant: components["schemas"]["Tenant"];
-            personal_organization: components["schemas"]["Organization"];
-            initial_admin_principal?: components["schemas"]["Principal"] | null;
         };
         SystemBootstrapAdminRequest: {
             email: string;
@@ -1489,7 +1508,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Principal"];
+                    "application/json": components["schemas"]["AuthSessionResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -1524,7 +1543,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Principal"];
+                    "application/json": components["schemas"]["AuthSessionResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

@@ -1,11 +1,12 @@
 use jixia_contracts::{
-    AgentRun, AgentRunId, ApprovalRequest, ApprovalRequestId, AuditLog, AuditLogId, CapabilityId,
-    Credential, CredentialId, DelegationGrant, DelegationGrantId, EventEnvelope, EventId,
-    EventPayload, EventType, MembershipId, Organization, OrganizationId, OrganizationMembership,
-    OutboxEvent, Permission, PermissionId, Principal, PrincipalId, PrincipalRoleAssignment,
-    ReasonCode, Resource, ResourceId, ResourceKind, ResourceRef, ResourceScope, Role,
-    RoleAssignmentId, RoleId, Slug, Space, SpaceConfigId, SpaceConfiguration, SpaceId,
-    SpaceMembership, SpacePolicy, SpacePolicyId, Tenant, TenantId, UtcTimestamp, UuidString,
+    AgentRun, AgentRunId, ApprovalRequest, ApprovalRequestId, AuditLog, AuditLogId,
+    AuthSessionResponse, CapabilityId, Credential, CredentialId, DelegationGrant,
+    DelegationGrantId, EventEnvelope, EventId, EventPayload, EventType, MembershipId, Organization,
+    OrganizationId, OrganizationMembership, OutboxEvent, Permission, PermissionId, Principal,
+    PrincipalId, PrincipalRoleAssignment, ReasonCode, Resource, ResourceId, ResourceKind,
+    ResourceRef, ResourceScope, Role, RoleAssignmentId, RoleId, Slug, Space, SpaceConfigId,
+    SpaceConfiguration, SpaceId, SpaceMembership, SpacePolicy, SpacePolicyId,
+    SystemTenantCreateResponse, Tenant, TenantId, UtcTimestamp, UuidString,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -98,6 +99,12 @@ pub fn validate_rust(schema: &str, value: &Value) -> bool {
         "event-envelope" => serde_json::from_value::<EventEnvelope>(value.clone()).is_ok(),
         "approval-request" => serde_json::from_value::<ApprovalRequest>(value.clone()).is_ok(),
         "agent-run" => serde_json::from_value::<AgentRun>(value.clone()).is_ok(),
+        "auth-session-response" => {
+            serde_json::from_value::<AuthSessionResponse>(value.clone()).is_ok()
+        }
+        "system-tenant-create-response" => {
+            serde_json::from_value::<SystemTenantCreateResponse>(value.clone()).is_ok()
+        }
         other => panic!("unknown schema in fixture: {other}"),
     }
 }

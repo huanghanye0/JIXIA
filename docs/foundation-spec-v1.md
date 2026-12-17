@@ -116,12 +116,12 @@ type escape hatches.
 
 ### Fixtures and schemas
 
-- [Strict JSON Schema directory](../contracts/schemas/v1): 46 Draft 2020-12
+- [Strict JSON Schema directory](../contracts/schemas/v1): 48 Draft 2020-12
   documents, every object with `additionalProperties: false`.
-- [Boundary corpus](../contracts/fixtures/boundary/cases.jsonl): 1,768
-  deterministic cases across 46 schemas covering timestamps, whitespace,
-  unknown fields, tagged unions, enums, hop count, max depth and UUID
-  variants.
+- [Boundary corpus](../contracts/fixtures/boundary/cases.jsonl): 1,858
+  deterministic cases across 48 schemas covering timestamps, whitespace,
+  unknown fields, omitted optional fields, cross-field invariants, tagged
+  unions, enums, hop count, max depth and UUID variants.
 - Valid and invalid sample directories live under
   `contracts/fixtures/valid` and `contracts/fixtures/invalid`.
 

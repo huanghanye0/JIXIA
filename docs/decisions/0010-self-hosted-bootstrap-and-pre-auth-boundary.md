@@ -27,9 +27,11 @@ revealing whether a tenant exists enables enumeration and cross-tenant probing.
   model remains fully multi-tenant with zero-migration expansion.
 - **Privileged provisioning API:** `POST /api/v1/system/tenants` (under
   `systemBearerAuth`) creates a tenant and optionally an atomic
-  `initial_admin`. `POST /api/v1/system/tenants/{tenant_id}/bootstrap-admin`
-  creates the first admin and returns `409 CONFLICT` when an administrator
-  already exists.
+  `initial_admin`. Its strict `SystemTenantCreateResponse` carries nullable
+  `personal_organization` and optional nullable `initial_admin_principal`,
+  populated only when `initial_admin` is supplied.
+  `POST /api/v1/system/tenants/{tenant_id}/bootstrap-admin` creates the first
+  admin and returns `409 CONFLICT` when an administrator already exists.
 - **System authentication boundary:** `/api/v1/system/*` requires
   `systemBearerAuth`; tenant `bearerAuth` tokens are rejected there. Tenant
   endpoints reject system tokens.
@@ -39,11 +41,14 @@ revealing whether a tenant exists enables enumeration and cross-tenant probing.
   security.
 - **Login boundary:** `POST /api/v1/auth/login` requires `tenant_slug`, `email`
   and `password`. Unknown tenant and wrong password return identical
-  `401 UNAUTHENTICATED` responses. `X-Tenant-Id` is never trusted.
+  `401 UNAUTHENTICATED` responses. Success returns strict
+  `AuthSessionResponse` with `access_token`, `token_type: "Bearer"`,
+  `expires_at` and `principal`. `X-Tenant-Id` is never trusted.
 - **Registration boundary:** `POST /api/v1/auth/register` is available only
   when the tenant policy `allow_self_registration` is `true`; otherwise it
   returns `403 FORBIDDEN`. Registration creates the human, personal organization
-  and owner membership atomically.
+  and owner membership atomically and returns strict `AuthSessionResponse`
+  including `personal_organization`.
 
 ## Consequences
 

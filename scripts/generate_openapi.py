@@ -106,6 +106,8 @@ SCHEMA_COMPONENT = {
     "event-payload": "EventPayload",
     "resource-scope": "ResourceScope",
     "resource-ref": "ResourceRef",
+    "auth-session-response": "AuthSessionResponse",
+    "system-tenant-create-response": "SystemTenantCreateResponse",
 }
 
 
@@ -251,14 +253,6 @@ def build_components() -> dict:
             "initial_admin": ref("InitialAdmin"),
         },
         ["slug", "name"],
-    )
-    schemas["SystemTenantCreateResponse"] = obj(
-        {
-            "tenant": ref("Tenant"),
-            "personal_organization": ref("Organization"),
-            "initial_admin_principal": nullable_ref("Principal"),
-        },
-        ["tenant", "personal_organization"],
     )
     schemas["SystemBootstrapAdminRequest"] = obj(
         {
@@ -635,14 +629,15 @@ def build_paths() -> dict:
     ])
     paths["/api/v1/auth/login"] = make_path([
         ("post", operation(
-            "login", "Auth", "Authenticate a principal in a tenant.", "none", "200", "Principal",
-            request_schema="LoginRequest", mutating=True,
+            "login", "Auth", "Authenticate a principal in a tenant and issue a bearer session.", "none", "200",
+            "AuthSessionResponse", request_schema="LoginRequest", mutating=True,
         )),
     ])
     paths["/api/v1/auth/register"] = make_path([
         ("post", operation(
-            "register", "Auth", "Self-register when tenant policy allows.", "none", "201", "Principal",
-            request_schema="RegisterRequest", mutating=True,
+            "register", "Auth",
+            "Self-register when tenant policy allows and return a bearer session with the personal organization.",
+            "none", "201", "AuthSessionResponse", request_schema="RegisterRequest", mutating=True,
         )),
     ])
     paths["/api/v1/auth/logout"] = make_path([

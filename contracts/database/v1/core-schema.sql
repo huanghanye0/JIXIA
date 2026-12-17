@@ -15,7 +15,7 @@ CREATE ROLE jixia_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN;
 
 -- 1. core.tenants
 CREATE TABLE core.tenants (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   slug TEXT NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$' AND length(slug) <= 64),
   name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'archived')),
@@ -27,7 +27,7 @@ CREATE TABLE core.tenants (
 
 -- 2. core.principals
 CREATE TABLE core.principals (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   kind TEXT NOT NULL CHECK (kind IN ('human', 'agent', 'service')),
   email TEXT,
@@ -48,7 +48,7 @@ CREATE INDEX principals_tenant_status_idx ON core.principals (tenant_id, status)
 
 -- 3. core.organizations
 CREATE TABLE core.organizations (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   organization_kind TEXT NOT NULL CHECK (organization_kind IN ('personal', 'standard')),
   owner_principal_id core.jixia_uuidv7,
@@ -78,7 +78,7 @@ CREATE INDEX organizations_tenant_kind_idx
 
 -- 4. core.principal_credentials
 CREATE TABLE core.principal_credentials (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   principal_id core.jixia_uuidv7 NOT NULL,
   credential_kind TEXT NOT NULL CHECK (credential_kind IN ('password', 'api_token', 'service_key')),
@@ -99,7 +99,7 @@ CREATE INDEX principal_credentials_tenant_principal_idx
 
 -- 5. core.organization_memberships
 CREATE TABLE core.organization_memberships (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   organization_id core.jixia_uuidv7 NOT NULL,
   principal_id core.jixia_uuidv7 NOT NULL,
@@ -122,7 +122,7 @@ CREATE INDEX organization_memberships_tenant_principal_idx
 
 -- 6. core.spaces
 CREATE TABLE core.spaces (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   organization_id core.jixia_uuidv7 NOT NULL,
   slug TEXT NOT NULL CHECK (slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$' AND length(slug) <= 64),
@@ -146,7 +146,7 @@ CREATE INDEX spaces_tenant_visibility_idx
 
 -- 7. core.space_memberships
 CREATE TABLE core.space_memberships (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   space_id core.jixia_uuidv7 NOT NULL,
   organization_id core.jixia_uuidv7 NOT NULL,
@@ -171,7 +171,7 @@ CREATE INDEX space_memberships_tenant_principal_idx
 
 -- 8. core.space_policies
 CREATE TABLE core.space_policies (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   space_id core.jixia_uuidv7 NOT NULL,
   effect TEXT NOT NULL CHECK (effect IN ('allow', 'deny', 'require_approval')),
@@ -195,7 +195,7 @@ CREATE INDEX space_policies_tenant_principal_idx
 
 -- 9. core.space_configurations
 CREATE TABLE core.space_configurations (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   space_id core.jixia_uuidv7 NOT NULL,
   version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -211,7 +211,7 @@ CREATE TABLE core.space_configurations (
 
 -- 10. core.roles
 CREATE TABLE core.roles (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   scope_kind TEXT NOT NULL CHECK (scope_kind IN ('tenant', 'organization', 'space')),
   organization_id core.jixia_uuidv7,
@@ -238,7 +238,7 @@ CREATE INDEX roles_tenant_scope_idx
 
 -- 11. core.permissions
 CREATE TABLE core.permissions (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   capability_id TEXT NOT NULL CHECK (capability_id ~ '^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$'),
   risk_level TEXT NOT NULL CHECK (risk_level IN ('low', 'medium', 'high', 'critical')),
@@ -270,7 +270,7 @@ CREATE INDEX role_permissions_tenant_permission_idx
 
 -- 13. core.principal_role_assignments
 CREATE TABLE core.principal_role_assignments (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   principal_id core.jixia_uuidv7 NOT NULL,
   role_id core.jixia_uuidv7 NOT NULL,
@@ -303,7 +303,7 @@ CREATE INDEX principal_role_assignments_tenant_role_idx
 
 -- 14. core.delegation_grants
 CREATE TABLE core.delegation_grants (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   delegator_principal_id core.jixia_uuidv7 NOT NULL,
   delegate_principal_id core.jixia_uuidv7 NOT NULL,
@@ -333,7 +333,7 @@ CREATE INDEX delegation_grants_tenant_status_idx
 
 -- 15. core.resources
 CREATE TABLE core.resources (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   resource_kind TEXT NOT NULL CHECK (resource_kind ~ '^[a-z][a-z0-9_]*$' AND length(resource_kind) <= 64),
   resource_scope TEXT NOT NULL CHECK (resource_scope IN ('tenant', 'organization', 'space')),
@@ -367,7 +367,7 @@ CREATE INDEX resources_tenant_status_idx
 
 -- 16. core.audit_logs (append-only)
 CREATE TABLE core.audit_logs (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   actor_principal_id core.jixia_uuidv7,
@@ -408,7 +408,7 @@ CREATE TRIGGER audit_logs_append_only
 
 -- 17. core.outbox_events
 CREATE TABLE core.outbox_events (
-  id core.jixia_uuidv7 PRIMARY KEY DEFAULT gen_random_uuid(),
+  id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7(),
   tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT,
   event_type TEXT NOT NULL CHECK (event_type ~ '^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$' AND length(event_type) <= 128),
   event_version INTEGER NOT NULL DEFAULT 1 CHECK (event_version >= 1),

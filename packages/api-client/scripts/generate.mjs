@@ -114,10 +114,12 @@ function genConditionalRules(schema, baseExpr) {
 
 function genObject(schema) {
   const properties = schema.properties ?? {};
-  const entries = Object.entries(properties).map(
-    ([key, value]) => `${JSON.stringify(key)}: ${gen(value)}`,
-  );
   const required = schema.required ?? [];
+  const entries = Object.entries(properties).map(([key, value]) => {
+    const generated = gen(value);
+    const property = required.includes(key) ? generated : `${generated}.optional()`;
+    return `${JSON.stringify(key)}: ${property}`;
+  });
   let expr = `z.object({ ${entries.join(", ")} }).strict()`;
   for (const field of required) {
     expr += `.refine((value) => value[${JSON.stringify(field)}] !== undefined, { message: ${JSON.stringify(`missing required field ${field}`)} })`;

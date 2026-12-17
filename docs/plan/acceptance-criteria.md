@@ -71,9 +71,15 @@ criterion may be skipped, weakened or replaced by prose.
 - [ ] All object schemas in OpenAPI and `contracts/schemas/v1` use
       `additionalProperties: false`.
 - [ ] Error code table contains the ten frozen codes.
-- [ ] Boundary corpus contains at least 500 cases (currently 1,768 across 46
-      schemas) covering timestamps, whitespace, unknown fields, tagged unions,
-      enums, hop count, max depth and UUID version variants.
+- [ ] Boundary corpus contains at least 500 cases (currently 1,858 across 48
+      schemas) covering timestamps, whitespace, unknown fields, omitted optional
+      fields, cross-field organization owner invariants, tagged unions, enums,
+      hop count, max depth and UUID version variants.
+- [ ] `POST /api/v1/auth/login` and `POST /api/v1/auth/register` return strict
+      `AuthSessionResponse` values (`access_token`, `token_type: "Bearer"`,
+      `expires_at`, `principal`; registration includes `personal_organization`),
+      and `SystemTenantCreateResponse` keeps `personal_organization` and
+      `initial_admin_principal` nullable when `initial_admin` is omitted.
 - [ ] `pnpm install --frozen-lockfile` succeeds.
 - [ ] `pnpm --filter @jixia/api-client run gen` is deterministic and
       `git diff --exit-code packages/api-client/src/generated` is clean.

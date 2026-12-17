@@ -101,7 +101,7 @@
       "operationId": "login"
       "tags":
         - "Auth"
-      "summary": "Authenticate a principal in a tenant."
+      "summary": "Authenticate a principal in a tenant and issue a bearer session."
       "security": []
       "parameters":
         -
@@ -118,7 +118,7 @@
           "content":
             "application/json":
               "schema":
-                "$ref": "#/components/schemas/Principal"
+                "$ref": "#/components/schemas/AuthSessionResponse"
         "400":
           "$ref": "#/components/responses/BadRequest"
         "401":
@@ -140,7 +140,7 @@
       "operationId": "register"
       "tags":
         - "Auth"
-      "summary": "Self-register when tenant policy allows."
+      "summary": "Self-register when tenant policy allows and return a bearer session with the personal organization."
       "security": []
       "parameters":
         -
@@ -157,7 +157,7 @@
           "content":
             "application/json":
               "schema":
-                "$ref": "#/components/schemas/Principal"
+                "$ref": "#/components/schemas/AuthSessionResponse"
         "400":
           "$ref": "#/components/responses/BadRequest"
         "401":
@@ -2927,6 +2927,30 @@
               "$ref": "#/components/schemas/EventId"
             -
               "type": "null"
+    "AuthSessionResponse":
+      "title": "AuthSessionResponse"
+      "description": "Strict login and registration session response with bearer credential metadata."
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "access_token"
+        - "token_type"
+        - "expires_at"
+        - "principal"
+      "properties":
+        "access_token":
+          "type": "string"
+          "minLength": 1
+        "token_type":
+          "type": "string"
+          "const": "Bearer"
+        "expires_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "principal":
+          "$ref": "#/components/schemas/Principal"
+        "personal_organization":
+          "$ref": "#/components/schemas/Organization"
+          "description": "Included when registration atomically creates the personal organization."
     "CapabilityId":
       "title": "CapabilityId"
       "type": "string"
@@ -3228,6 +3252,18 @@
           "$ref": "#/components/schemas/UtcTimestamp"
         "updated_at":
           "$ref": "#/components/schemas/UtcTimestamp"
+      "allOf":
+        -
+          "if":
+            "properties":
+              "organization_kind":
+                "const": "personal"
+          "then":
+            "required":
+              - "owner_principal_id"
+            "properties":
+              "owner_principal_id":
+                "$ref": "#/components/schemas/PrincipalId"
     "OutboxEvent":
       "title": "OutboxEvent"
       "type": "object"
@@ -3937,6 +3973,31 @@
               "$ref": "#/components/schemas/UtcTimestamp"
             -
               "type": "null"
+    "SystemTenantCreateResponse":
+      "title": "SystemTenantCreateResponse"
+      "description": "Strict system tenant provisioning response with optional admin and personal organization."
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "tenant"
+        - "personal_organization"
+      "properties":
+        "tenant":
+          "$ref": "#/components/schemas/Tenant"
+        "personal_organization":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/Organization"
+            -
+              "type": "null"
+          "description": "Returned only when initial_admin is supplied; otherwise null."
+        "initial_admin_principal":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/Principal"
+            -
+              "type": "null"
+          "description": "Returned only when initial_admin is supplied; otherwise null or omitted."
     "TenantId":
       "title": "TenantId"
       "type": "string"
@@ -4055,23 +4116,6 @@
       "required":
         - "slug"
         - "name"
-    "SystemTenantCreateResponse":
-      "type": "object"
-      "additionalProperties": false
-      "properties":
-        "tenant":
-          "$ref": "#/components/schemas/Tenant"
-        "personal_organization":
-          "$ref": "#/components/schemas/Organization"
-        "initial_admin_principal":
-          "anyOf":
-            -
-              "$ref": "#/components/schemas/Principal"
-            -
-              "type": "null"
-      "required":
-        - "tenant"
-        - "personal_organization"
     "SystemBootstrapAdminRequest":
       "type": "object"
       "additionalProperties": false

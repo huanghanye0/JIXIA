@@ -67,14 +67,17 @@ returns only the `Credential` DTO.
 
 - `POST /api/v1/auth/login` takes `tenant_slug`, `email` and `password` and
   always returns `401 UNAUTHENTICATED` for both unknown tenant and wrong
-  password, preventing tenant enumeration.
+  password, preventing tenant enumeration. Success returns strict
+  `AuthSessionResponse` with `access_token`, `token_type: "Bearer"`,
+  `expires_at` and `principal`.
 - The `X-Tenant-Id` request header is never trusted. Tenant identity is derived
   from the token after authentication; the pre-auth login request uses only the
   explicitly validated `tenant_slug`.
 - `POST /api/v1/auth/register` requires an active tenant with
   `allow_self_registration = true`, otherwise it returns `403 FORBIDDEN`.
 - Self registration atomically creates the human principal, the personal
-  organization and the owner organization membership.
+  organization and the owner organization membership, and returns strict
+  `AuthSessionResponse` including `personal_organization`.
 - `POST /api/v1/auth/logout` revokes the current session credential.
 
 ## Constraints and tests

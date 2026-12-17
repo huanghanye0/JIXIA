@@ -16,8 +16,8 @@ Phase 0 establishes the executable architecture baseline:
 - PostgreSQL 19 authoritative DDL for 17 `core.*` tables with fail-closed
   `FORCE ROW LEVEL SECURITY`, least-privilege `jixia_app` grants, append-only
   audit logs and an RLS mutation gate.
-- OpenAPI 3.1.0 contract, 46 strict JSON Schema documents and a deterministic
-  boundary corpus with 1,768 cases.
+- OpenAPI 3.1.0 contract, 48 strict JSON Schema documents and a deterministic
+  boundary corpus with 1,858 cases.
 - Zero-runtime-IO Rust contract crates (`crates/contracts` and
   `crates/kernel-boundary`) with typestate `compile_fail` doctests and
   property-based invariants.

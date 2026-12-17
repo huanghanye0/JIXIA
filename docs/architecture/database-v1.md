@@ -34,11 +34,15 @@ CREATE DOMAIN core.jixia_uuidv7 AS uuid
   CHECK (VALUE::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
 ```
 
-All primary keys use `core.jixia_uuidv7`. The DDL declares
-`DEFAULT gen_random_uuid()` for convenience, but the domain only accepts RFC
-9562 UUIDv7 values; applications must generate UUIDv7 identifiers (for example
-`TenantId::new_v7()`), while verification scripts insert explicit valid UUIDv7
-literals.
+All primary keys use `core.jixia_uuidv7`. PostgreSQL 19 provides native
+`uuidv7()`, so all 16 identifier columns declare `DEFAULT uuidv7()`. The
+domain constraint rejects legacy `gen_random_uuid()` UUIDv4 output as well as
+any malformed explicit value, so omitted-id inserts always receive a valid RFC
+9562 UUIDv7 identifier. `verify-rls.sql` asserts
+`server_version_num >= 190000`, verifies all 16 `uuidv7()` defaults with zero
+`gen_random_uuid()` defaults, and executes an omitted-id `INSERT` into
+`core.tenants` to prove the default passes `core.jixia_uuidv7` domain
+validation.
 
 ## Row level security
 
@@ -113,6 +117,9 @@ See [ADR 0009](../decisions/0009-archival-retention-and-audit-redaction.md).
    indexes, grants, triggers, RLS policies and policies. It runs in one
    transaction.
 2. `contracts/database/v1/verify-rls.sql` asserts:
+   - PostgreSQL 19 or newer via `server_version_num >= 190000`.
+   - 16 `DEFAULT uuidv7()` core id defaults, zero `gen_random_uuid()` defaults,
+     and an omitted-id `INSERT` passing `core.jixia_uuidv7` domain validation.
    - 17 core tables, zero public tables.
    - ENABLE and FORCE RLS, one `tenant_isolation` policy per table with
      `app.current_tenant_id` in both `USING` and `WITH CHECK`.

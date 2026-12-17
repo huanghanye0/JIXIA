@@ -370,12 +370,28 @@ def check_core_schema(failures: list[str]) -> None:
         failures.append("core.outbox_events missing hop_count <= 8 check")
     if "max_depth = 1" not in sql:
         failures.append("core.delegation_grants missing max_depth = 1 check")
+    if "gen_random_uuid" in sql:
+        failures.append("core-schema.sql must not use gen_random_uuid() for id defaults")
+    uuidv7_defaults = sql.count("DEFAULT uuidv7()")
+    if uuidv7_defaults != 16:
+        failures.append(
+            f"core-schema.sql must declare 16 DEFAULT uuidv7() id defaults, found {uuidv7_defaults}"
+        )
     for filename in ["verify-rls.sql", "verify-rls-mutation.sql"]:
         verify_path = ROOT / "contracts/database/v1" / filename
         if not verify_path.is_file():
             failures.append(f"missing contracts/database/v1/{filename}")
-        elif "ALL RLS" not in verify_path.read_text(encoding="utf-8"):
+            continue
+        verify_text = verify_path.read_text(encoding="utf-8")
+        if "ALL RLS" not in verify_text:
             failures.append(f"{filename} missing final pass notice")
+        if filename == "verify-rls.sql":
+            if "current_setting('server_version_num')::int < 190000" not in verify_text:
+                failures.append("verify-rls.sql missing PostgreSQL 19 server_version_num assertion")
+            if "INSERT INTO core.tenants (slug, name)" not in verify_text:
+                failures.append("verify-rls.sql missing omitted-id DEFAULT uuidv7() INSERT probe")
+            if "ILIKE '%gen_random_uuid%'" not in verify_text:
+                failures.append("verify-rls.sql missing catalog guard against gen_random_uuid()")
 
 
 def check_language_and_db_tag(failures: list[str]) -> None:
@@ -654,9 +670,98 @@ def check_openapi(failures: list[str]) -> None:
     for required_path in REQUIRED_OPENAPI_PATHS:
         if required_path not in paths:
             failures.append(f"OpenAPI missing required path {required_path}")
-    schema_enum = components.get("schemas", {}).get("ErrorCode", {}).get("enum", [])
+    schemas = components.get("schemas", {})
+    schema_enum = schemas.get("ErrorCode", {}).get("enum", [])
     if schema_enum != EXPECTED_ERROR_CODES:
         failures.append(f"OpenAPI ErrorCode enum mismatch: {schema_enum}")
+
+    def success_schema_ref(path_key: str, method: str, status: str) -> str | None:
+        operation = paths.get(path_key, {}).get(method, {})
+        responses = operation.get("responses", {})
+        response = responses.get(status, {})
+        schema = response.get("content", {}).get("application/json", {}).get("schema", {})
+        reference = schema.get("$ref")
+        return reference if isinstance(reference, str) else None
+
+    for path_key, status in [
+        ("/api/v1/auth/login", "200"),
+        ("/api/v1/auth/register", "201"),
+    ]:
+        if success_schema_ref(path_key, "post", status) != "#/components/schemas/AuthSessionResponse":
+            failures.append(
+                f"OpenAPI POST {path_key} {status} must return strict AuthSessionResponse"
+            )
+    if (
+        success_schema_ref("/api/v1/system/tenants", "post", "201")
+        != "#/components/schemas/SystemTenantCreateResponse"
+    ):
+        failures.append("OpenAPI POST /api/v1/system/tenants must return SystemTenantCreateResponse")
+
+    auth_response = schemas.get("AuthSessionResponse", {})
+    if auth_response.get("type") != "object" or auth_response.get("additionalProperties") is not False:
+        failures.append("OpenAPI AuthSessionResponse must be a strict object schema")
+    auth_required = set(auth_response.get("required", []))
+    for required_field in ["access_token", "token_type", "expires_at", "principal"]:
+        if required_field not in auth_required:
+            failures.append(f"OpenAPI AuthSessionResponse missing required field {required_field}")
+    auth_properties = auth_response.get("properties", {})
+    if auth_properties.get("access_token", {}).get("minLength") != 1:
+        failures.append("OpenAPI AuthSessionResponse.access_token must require minLength 1")
+    if auth_properties.get("token_type", {}).get("const") != "Bearer":
+        failures.append("OpenAPI AuthSessionResponse.token_type must be const Bearer")
+    if auth_properties.get("expires_at", {}).get("$ref") != "#/components/schemas/UtcTimestamp":
+        failures.append("OpenAPI AuthSessionResponse.expires_at must reference UtcTimestamp")
+    if auth_properties.get("principal", {}).get("$ref") != "#/components/schemas/Principal":
+        failures.append("OpenAPI AuthSessionResponse.principal must reference Principal")
+    if (
+        auth_properties.get("personal_organization", {}).get("$ref")
+        != "#/components/schemas/Organization"
+    ):
+        failures.append(
+            "OpenAPI AuthSessionResponse.personal_organization must reference Organization"
+        )
+
+    system_response = schemas.get("SystemTenantCreateResponse", {})
+    if (
+        system_response.get("type") != "object"
+        or system_response.get("additionalProperties") is not False
+    ):
+        failures.append("OpenAPI SystemTenantCreateResponse must be a strict object schema")
+    system_required = set(system_response.get("required", []))
+    if "tenant" not in system_required or "personal_organization" not in system_required:
+        failures.append("OpenAPI SystemTenantCreateResponse must require tenant and personal_organization")
+    if "initial_admin_principal" in system_required:
+        failures.append("OpenAPI SystemTenantCreateResponse must keep initial_admin_principal optional")
+    system_properties = system_response.get("properties", {})
+
+    def is_nullable_ref(prop: dict, expected: str) -> bool:
+        branches = prop.get("anyOf", [])
+        if not isinstance(branches, list) or len(branches) != 2:
+            return False
+        refs = [
+            branch["$ref"]
+            for branch in branches
+            if isinstance(branch, dict) and "$ref" in branch
+        ]
+        nulls = [
+            branch
+            for branch in branches
+            if isinstance(branch, dict) and branch.get("type") == "null"
+        ]
+        return refs == [expected] and len(nulls) == 1 and "$ref" not in prop
+
+    if not is_nullable_ref(
+        system_properties.get("personal_organization", {}), "#/components/schemas/Organization"
+    ):
+        failures.append(
+            "OpenAPI SystemTenantCreateResponse.personal_organization must be anyOf [Organization, null]"
+        )
+    if not is_nullable_ref(
+        system_properties.get("initial_admin_principal", {}), "#/components/schemas/Principal"
+    ):
+        failures.append(
+            "OpenAPI SystemTenantCreateResponse.initial_admin_principal must be anyOf [Principal, null]"
+        )
 
     def check_strict(node, location: str) -> None:
         if isinstance(node, dict):
@@ -693,6 +798,9 @@ def check_schemas_and_fixtures(failures: list[str]) -> None:
     for expected_id in EXPECTED_ID_SCHEMAS:
         if expected_id not in names:
             failures.append(f"missing ID schema {expected_id}.schema.json")
+    for expected_dto in ["auth-session-response", "system-tenant-create-response"]:
+        if expected_dto not in names:
+            failures.append(f"missing DTO schema {expected_dto}.schema.json")
 
     def check_strict(node, location: str) -> None:
         if isinstance(node, dict):
@@ -704,17 +812,91 @@ def check_schemas_and_fixtures(failures: list[str]) -> None:
             for index, item in enumerate(node):
                 check_strict(item, f"{location}/{index}")
 
+    documents: dict[str, dict] = {}
     for path in schema_files:
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as error:
             failures.append(f"invalid JSON schema {rel(path)}: {error}")
             continue
+        documents[path.name[: -len(".schema.json")]] = document
         if document.get("$schema") != "https://json-schema.org/draft/2020-12/schema":
             failures.append(f"{rel(path)} must declare Draft 2020-12 $schema")
         if not str(document.get("$id", "")).startswith("https://schemas.jixia.dev/v1/"):
             failures.append(f"{rel(path)} must declare canonical $id")
         check_strict(document, rel(path))
+
+    organization_doc = documents.get("organization", {})
+    personal_rule_found = False
+    for rule in organization_doc.get("allOf", []):
+        if_cond = rule.get("if", {})
+        then_cond = rule.get("then", {})
+        kind_const = (
+            if_cond.get("properties", {}).get("organization_kind", {}).get("const")
+        )
+        owner_required = "owner_principal_id" in then_cond.get("required", [])
+        owner_ref = (
+            then_cond.get("properties", {})
+            .get("owner_principal_id", {})
+            .get("$ref")
+        )
+        if (
+            kind_const == "personal"
+            and owner_required
+            and owner_ref == "https://schemas.jixia.dev/v1/principal-id.schema.json"
+        ):
+            personal_rule_found = True
+    if not personal_rule_found:
+        failures.append(
+            "organization.schema.json must require a non-null principal-id owner for personal organizations"
+        )
+
+    auth_doc = documents.get("auth-session-response", {})
+    if auth_doc.get("type") != "object" or auth_doc.get("additionalProperties") is not False:
+        failures.append("auth-session-response.schema.json must be strict object")
+    if set(auth_doc.get("required", [])) != {
+        "access_token",
+        "token_type",
+        "expires_at",
+        "principal",
+    }:
+        failures.append("auth-session-response.schema.json required fields mismatch")
+    auth_props_doc = auth_doc.get("properties", {})
+    if auth_props_doc.get("token_type", {}).get("const") != "Bearer":
+        failures.append("auth-session-response.schema.json token_type must be const Bearer")
+    if auth_props_doc.get("access_token", {}).get("minLength") != 1:
+        failures.append("auth-session-response.schema.json access_token must have minLength 1")
+    if (
+        auth_props_doc.get("personal_organization", {}).get("$ref")
+        != "https://schemas.jixia.dev/v1/organization.schema.json"
+    ):
+        failures.append(
+            "auth-session-response.schema.json personal_organization must reference organization schema"
+        )
+
+    system_doc = documents.get("system-tenant-create-response", {})
+    if system_doc.get("type") != "object" or system_doc.get("additionalProperties") is not False:
+        failures.append("system-tenant-create-response.schema.json must be strict object")
+    if set(system_doc.get("required", [])) != {"tenant", "personal_organization"}:
+        failures.append("system-tenant-create-response.schema.json required fields mismatch")
+    system_props_doc = system_doc.get("properties", {})
+    for prop_name, expected_ref in [
+        ("personal_organization", "https://schemas.jixia.dev/v1/organization.schema.json"),
+        ("initial_admin_principal", "https://schemas.jixia.dev/v1/principal.schema.json"),
+    ]:
+        branches = system_props_doc.get(prop_name, {}).get("anyOf", [])
+        refs = [
+            branch["$ref"]
+            for branch in branches
+            if isinstance(branch, dict) and "$ref" in branch
+        ]
+        has_null = any(
+            isinstance(branch, dict) and branch.get("type") == "null" for branch in branches
+        )
+        if refs != [expected_ref] or not has_null or len(branches) != 2:
+            failures.append(
+                f"system-tenant-create-response.schema.json {prop_name} must be anyOf [ref, null]"
+            )
 
     boundary = ROOT / "contracts/fixtures/boundary/cases.jsonl"
     if not boundary.is_file():
@@ -739,6 +921,26 @@ def check_schemas_and_fixtures(failures: list[str]) -> None:
         cases.append(case)
     if len(cases) < 500:
         failures.append(f"boundary corpus must have at least 500 cases, found {len(cases)}")
+    for schema_name, document in documents.items():
+        if document.get("type") != "object" or "properties" not in document:
+            continue
+        required_fields = set(document.get("required", []))
+        optional_fields = [
+            field for field in document.get("properties", {}) if field not in required_fields
+        ]
+        if not optional_fields:
+            continue
+        covered = any(
+            case["schema"] == schema_name
+            and case["expected"] == "accept"
+            and isinstance(case["value"], dict)
+            and all(field not in case["value"] for field in optional_fields)
+            for case in cases
+        )
+        if not covered:
+            failures.append(
+                f"boundary corpus missing accepted all-optional-fields-omitted case for {schema_name}"
+            )
     ids = [case["id"] for case in cases]
     if len(ids) != len(set(ids)):
         failures.append("boundary corpus has duplicate case ids")
@@ -933,7 +1135,8 @@ def main() -> int:
             print(f"  - {failure}")
         return 1
     print(
-        "ALL CONTRACT GUARDRAILS PASSED: 17 core tables with FORCE RLS, 46 JSON Schemas strict, "
+        "ALL CONTRACT GUARDRAILS PASSED: 17 core tables with FORCE RLS, "
+        f"{len(sorted((ROOT / 'contracts/schemas/v1').glob('*.schema.json')))} JSON Schemas strict, "
         "OpenAPI 3.1 security whitelist exact, zero CJK, zero broken links, zero chrono, "
         "zero forbidden database tags, CI jobs exact, api-client free of UI frameworks."
     )

@@ -16,9 +16,10 @@ pub use authz::{
     PeppedEvaluation, PolicyRule,
 };
 pub use dto::{
-    AgentRun, ApprovalRequest, AuditLog, Credential, DelegationGrant, Organization,
-    OrganizationMembership, OutboxEvent, Permission, Principal, PrincipalRoleAssignment, Resource,
-    Role, Space, SpaceConfiguration, SpaceMembership, SpacePolicy, Tenant,
+    AgentRun, ApprovalRequest, AuditLog, AuthSessionResponse, Credential, DelegationGrant,
+    Organization, OrganizationMembership, OutboxEvent, Permission, Principal,
+    PrincipalRoleAssignment, Resource, Role, Space, SpaceConfiguration, SpaceMembership,
+    SpacePolicy, SystemTenantCreateResponse, Tenant, TokenType,
 };
 pub use error::{ContractError, CODE_INVALID_STATE_TRANSITION};
 pub use events::{EntityType, EventEnvelope, EventOperation, EventPayload, MAX_EVENT_HOP_COUNT};

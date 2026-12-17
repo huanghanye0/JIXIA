@@ -13,6 +13,7 @@ use crate::state::{
     TenantStatus, Visibility,
 };
 use crate::timestamp::UtcTimestamp;
+use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,8 +28,7 @@ pub struct Tenant {
     pub updated_at: UtcTimestamp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Organization {
     pub id: OrganizationId,
     pub tenant_id: TenantId,
@@ -39,6 +39,53 @@ pub struct Organization {
     pub status: OrganizationStatus,
     pub created_at: UtcTimestamp,
     pub updated_at: UtcTimestamp,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOrganization {
+    id: OrganizationId,
+    tenant_id: TenantId,
+    organization_kind: OrganizationKind,
+    owner_principal_id: Option<PrincipalId>,
+    slug: Slug,
+    name: String,
+    status: OrganizationStatus,
+    created_at: UtcTimestamp,
+    updated_at: UtcTimestamp,
+}
+
+impl TryFrom<RawOrganization> for Organization {
+    type Error = ContractError;
+
+    fn try_from(raw: RawOrganization) -> Result<Self, Self::Error> {
+        if raw.organization_kind == OrganizationKind::Personal && raw.owner_principal_id.is_none() {
+            return Err(ContractError::ValidationFailed {
+                reason: "personal organization requires an owner principal",
+            });
+        }
+        Ok(Self {
+            id: raw.id,
+            tenant_id: raw.tenant_id,
+            organization_kind: raw.organization_kind,
+            owner_principal_id: raw.owner_principal_id,
+            slug: raw.slug,
+            name: raw.name,
+            status: raw.status,
+            created_at: raw.created_at,
+            updated_at: raw.updated_at,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Organization {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawOrganization::deserialize(deserializer)?;
+        Self::try_from(raw).map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -95,6 +142,150 @@ impl<'de> Deserialize<'de> for Principal {
     {
         let raw = RawPrincipal::deserialize(deserializer)?;
         Self::try_from(raw).map_err(serde::de::Error::custom)
+    }
+}
+
+struct OptionalField<T>(Option<T>);
+
+impl<T> Default for OptionalField<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for OptionalField<T> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        T::deserialize(deserializer).map(|value| Self(Some(value)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenType {
+    #[serde(rename = "Bearer")]
+    Bearer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AuthSessionResponse {
+    pub access_token: String,
+    pub token_type: TokenType,
+    pub expires_at: UtcTimestamp,
+    pub principal: Principal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub personal_organization: Option<Organization>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAuthSessionResponse {
+    access_token: String,
+    token_type: TokenType,
+    expires_at: UtcTimestamp,
+    principal: Principal,
+    #[serde(default)]
+    personal_organization: OptionalField<Organization>,
+}
+
+impl TryFrom<RawAuthSessionResponse> for AuthSessionResponse {
+    type Error = ContractError;
+
+    fn try_from(raw: RawAuthSessionResponse) -> Result<Self, Self::Error> {
+        if raw.access_token.is_empty() {
+            return Err(ContractError::ValidationFailed {
+                reason: "access_token must not be empty",
+            });
+        }
+        Ok(Self {
+            access_token: raw.access_token,
+            token_type: raw.token_type,
+            expires_at: raw.expires_at,
+            principal: raw.principal,
+            personal_organization: raw.personal_organization.0,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for AuthSessionResponse {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawAuthSessionResponse::deserialize(deserializer)?;
+        Self::try_from(raw).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SystemTenantCreateResponse {
+    pub tenant: Tenant,
+    pub personal_organization: Option<Organization>,
+    pub initial_admin_principal: Option<Principal>,
+}
+
+impl<'de> Deserialize<'de> for SystemTenantCreateResponse {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SystemTenantCreateResponseVisitor;
+
+        impl<'de> Visitor<'de> for SystemTenantCreateResponseVisitor {
+            type Value = SystemTenantCreateResponse;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("strict SystemTenantCreateResponse object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut tenant: Option<Tenant> = None;
+                let mut personal_organization: Option<Option<Organization>> = None;
+                let mut initial_admin_principal: Option<Option<Principal>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "tenant" => {
+                            if tenant.is_some() {
+                                return Err(de::Error::duplicate_field("tenant"));
+                            }
+                            tenant = Some(map.next_value()?);
+                        }
+                        "personal_organization" => {
+                            if personal_organization.is_some() {
+                                return Err(de::Error::duplicate_field("personal_organization"));
+                            }
+                            personal_organization = Some(map.next_value()?);
+                        }
+                        "initial_admin_principal" => {
+                            if initial_admin_principal.is_some() {
+                                return Err(de::Error::duplicate_field("initial_admin_principal"));
+                            }
+                            initial_admin_principal = Some(map.next_value()?);
+                        }
+                        other => {
+                            return Err(de::Error::unknown_field(
+                                other,
+                                &["tenant", "personal_organization", "initial_admin_principal"],
+                            ));
+                        }
+                    }
+                }
+                let tenant = tenant.ok_or_else(|| de::Error::missing_field("tenant"))?;
+                let personal_organization = personal_organization
+                    .ok_or_else(|| de::Error::missing_field("personal_organization"))?;
+                Ok(SystemTenantCreateResponse {
+                    tenant,
+                    personal_organization,
+                    initial_admin_principal: initial_admin_principal.flatten(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(SystemTenantCreateResponseVisitor)
     }
 }
 

@@ -278,6 +278,15 @@ def build_schemas() -> dict[str, dict]:
             ["id", "tenant_id", "organization_kind", "slug", "name", "status", "created_at", "updated_at"],
         ),
     )
+    schemas["organization"]["allOf"] = [
+        {
+            "if": {"properties": {"organization_kind": {"const": "personal"}}},
+            "then": {
+                "required": ["owner_principal_id"],
+                "properties": {"owner_principal_id": ref("principal-id")},
+            },
+        },
+    ]
 
     schemas["principal"] = leaf(
         "principal", "Principal",
@@ -650,6 +659,43 @@ def build_schemas() -> dict[str, dict]:
                 "completed_at": nullable("utc-timestamp"),
             },
             ["id", "tenant_id", "space_id", "agent_principal_id", "status", "correlation_id", "created_at", "updated_at"],
+        ),
+    )
+
+    schemas["auth-session-response"] = leaf(
+        "auth-session-response", "AuthSessionResponse",
+        description="Strict login and registration session response with bearer credential metadata.",
+        **obj(
+            {
+                "access_token": {"type": "string", "minLength": 1},
+                "token_type": {"type": "string", "const": "Bearer"},
+                "expires_at": ref("utc-timestamp"),
+                "principal": ref("principal"),
+                "personal_organization": {
+                    **ref("organization"),
+                    "description": "Included when registration atomically creates the personal organization.",
+                },
+            },
+            ["access_token", "token_type", "expires_at", "principal"],
+        ),
+    )
+
+    schemas["system-tenant-create-response"] = leaf(
+        "system-tenant-create-response", "SystemTenantCreateResponse",
+        description="Strict system tenant provisioning response with optional admin and personal organization.",
+        **obj(
+            {
+                "tenant": ref("tenant"),
+                "personal_organization": {
+                    **nullable("organization"),
+                    "description": "Returned only when initial_admin is supplied; otherwise null.",
+                },
+                "initial_admin_principal": {
+                    **nullable("principal"),
+                    "description": "Returned only when initial_admin is supplied; otherwise null or omitted.",
+                },
+            },
+            ["tenant", "personal_organization"],
         ),
     )
 

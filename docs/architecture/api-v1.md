@@ -31,14 +31,21 @@ operation omits `security`.
 
 - `POST /api/v1/auth/login` requires `tenant_slug`, `email` and `password`.
   Unknown tenant and wrong password produce the same `401 UNAUTHENTICATED`
-  problem response to prevent tenant enumeration.
+  problem response to prevent tenant enumeration. Success returns the strict
+  `AuthSessionResponse` with `access_token`, `token_type: "Bearer"`,
+  `expires_at` and `principal`; login omits `personal_organization`.
 - `POST /api/v1/auth/register` requires a tenant whose
   `allow_self_registration` is `true`; otherwise it returns `403 FORBIDDEN`.
+  Success returns the same strict `AuthSessionResponse` and includes the
+  atomically created `personal_organization`.
 - `X-Tenant-Id` is never trusted for tenant selection. Pre-auth requests use
   only `tenant_slug`; authenticated requests derive tenant identity from the
   token.
 - `POST /api/v1/system/tenants` uses `systemBearerAuth` and supports an atomic
-  optional `initial_admin` object.
+  optional `initial_admin` object. Its strict `SystemTenantCreateResponse`
+  returns nullable `personal_organization` and optional nullable
+  `initial_admin_principal`; both are populated only when `initial_admin` is
+  supplied and are `null` otherwise.
 - `POST /api/v1/system/tenants/{tenant_id}/bootstrap-admin` creates the first
   admin of an uninitialized tenant and returns `409 CONFLICT` when an admin
   already exists. Self-hosted deployments can also bootstrap from
@@ -129,7 +136,7 @@ The contract has 43 paths and 62 operations. The complete OpenAPI document is
 - `pnpm --filter @jixia/api-client run typecheck` runs `tsc --noEmit` in strict
   mode.
 - `pnpm --filter @jixia/api-client run test:differential` compares Rust serde,
-  Ajv 2020-12 JSON Schema and Zod over every committed boundary case (1,768
-  cases across 46 schemas) and requires zero accept/reject drift.
+  Ajv 2020-12 JSON Schema and Zod over every committed boundary case (1,858
+  cases across 48 schemas) and requires zero accept/reject drift.
 - Rust `openapi_conformance` tests validate the OpenAPI version, security
   whitelist, strict object schemas, error codes, parameters and path coverage.

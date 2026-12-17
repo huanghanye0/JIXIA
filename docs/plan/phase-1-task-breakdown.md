@@ -43,9 +43,11 @@ after every Layer A gate in
   tenant `allow_self_registration` enforcement.
 - Dependencies: P1-T01, P1-T02.
 - Acceptance: Unknown tenant and wrong password return identical `401`
-  problems; `X-Tenant-Id` is ignored; registration atomically creates human,
-  personal organization and owner membership; disabled self-registration
-  returns `403 FORBIDDEN`; secrets are never returned or logged.
+  problems; `X-Tenant-Id` is ignored; login and register return strict
+  `AuthSessionResponse` with `access_token`, `token_type: "Bearer"`,
+  `expires_at` and `principal`, and registration also returns the atomically
+  created personal organization; disabled self-registration returns
+  `403 FORBIDDEN`; secrets are never returned or logged.
 - Files: `crates/kernel/src/auth/*`, `apps/server/src/handlers/auth.rs`,
   `crates/domain-identity/*`.
 
@@ -59,9 +61,11 @@ after every Layer A gate in
   `JIXIA_BOOTSTRAP_ADMIN_EMAIL`.
 - Dependencies: P1-T02, P1-T03.
 - Acceptance: Atomic tenant plus `initial_admin` creation succeeds and yields a
-  personal organization; repeated bootstrap with an existing admin returns
-  `409 CONFLICT`; system endpoints reject tenant bearer tokens; idempotency
-  keys are honored.
+  personal organization; `SystemTenantCreateResponse` returns nullable
+  `personal_organization` and optional nullable `initial_admin_principal` only
+  when `initial_admin` is supplied; repeated bootstrap with an existing admin
+  returns `409 CONFLICT`; system endpoints reject tenant bearer tokens;
+  idempotency keys are honored.
 - Files: `apps/server/src/handlers/system.rs`, `crates/domain-identity/src/bootstrap.rs`,
   `apps/server/src/bootstrap_env.rs`.
 

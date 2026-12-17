@@ -51,7 +51,7 @@ and silently accept unknown fields, while timestamp handling drifted on UTC
   Rust and fixtures, enforced by tests and `scripts/verify_contracts.py`.
 - Code generation is deterministic and verified by
   `git diff --exit-code packages/api-client/src/generated`.
-- The boundary corpus currently contains 1,768 cases across 46 schemas and must
+- The boundary corpus currently contains 1,858 cases across 48 schemas and must
   stay at or above 500 cases.
 - Frontend and backend value validation behave identically, including unknown
   fields and timestamp semantics.
@@ -63,7 +63,7 @@ and silently accept unknown fields, while timestamp handling drifted on UTC
 - Experiment D demonstrated Zod `.strip()` accepting unknown fields and UTC `Z`
   timestamp drift; the repository now enforces `.strict()`, `deny_unknown_fields`,
   `additionalProperties: false` and identical timestamp rules.
-- `pnpm --filter @jixia/api-client run test:differential` compares all 1,768
+- `pnpm --filter @jixia/api-client run test:differential` compares all 1,858
   boundary cases across Rust, Ajv and Zod with zero mismatches.
 - Rust `openapi_conformance` tests assert `openapi: 3.1.0`, the exact four
   endpoint whitelist, explicit security on all other 58 operations and strict

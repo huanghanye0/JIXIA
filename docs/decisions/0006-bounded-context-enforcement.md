@@ -33,9 +33,11 @@ rather than documentation alone.
   contracts; boundary depends only on contracts. Cross-schema view expansion is
   forbidden.
 - **`cargo-deny` wrapper enforcement:** Phase 0 bans `sqlx`, `axum`, `tokio`
-  and `chrono` globally. Phase 1 upgrades `[bans]` to
-  `wrappers = ["jixia-kernel", "jixia-server"]` so database and HTTP runtime
-  dependencies exist only in their designated wrapper crates.
+  and `chrono` globally. Phase 1 upgrades `[bans]` by attaching `wrappers` to
+  each denied crate entry (for example `{ crate = "sqlx", wrappers =
+  ["jixia-kernel"] }` and `{ crate = "axum", wrappers = ["jixia-server"] }`)
+  so database and HTTP runtime dependencies exist only in their designated
+  wrapper crates.
 - **Static checks:** `scripts/verify_contracts.py` verifies the Phase 0 crate
   manifest boundaries and dependency allowlists.
 

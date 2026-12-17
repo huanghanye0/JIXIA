@@ -309,11 +309,25 @@ BASE = {
     },
 }
 
+BASE["auth-session-response"] = {
+    "access_token": "jixia-session-token-example",
+    "token_type": "Bearer",
+    "expires_at": TS_LATER,
+    "principal": copy.deepcopy(BASE["principal"]),
+}
+
+BASE["system-tenant-create-response"] = {
+    "tenant": copy.deepcopy(BASE["tenant"]),
+    "personal_organization": None,
+    "initial_admin_principal": None,
+}
+
 DTO_SCHEMAS = [
     "tenant", "organization", "principal", "credential", "organization-membership",
     "space", "space-membership", "space-policy", "space-configuration", "role",
     "permission", "principal-role-assignment", "delegation-grant", "resource",
     "audit-log", "outbox-event", "event-envelope", "approval-request", "agent-run",
+    "auth-session-response", "system-tenant-create-response",
 ]
 
 ID_SCHEMAS = [
@@ -425,6 +439,7 @@ def ts_field_names(schema_name: str) -> list[str]:
         "event-envelope": ["occurred_at"],
         "approval-request": ["created_at", "decided_at"],
         "agent-run": ["created_at", "updated_at", "completed_at"],
+        "auth-session-response": ["expires_at"],
     }
     return mapping.get(schema_name, [])
 
@@ -607,11 +622,39 @@ def generate_resource_scope_cases(c: CaseCollector) -> None:
         c.add(name, "string instead of object", "scope", False)
 
 
+def omission_subject(schema: str, base: dict) -> dict:
+    subject = copy.deepcopy(base)
+    if schema == "organization":
+        subject["organization_kind"] = "standard"
+        subject["owner_principal_id"] = None
+    elif schema in ("role", "principal-role-assignment"):
+        subject["scope_kind"] = "tenant"
+        subject["organization_id"] = None
+        subject["space_id"] = None
+    elif schema == "resource":
+        subject["resource_scope"] = "tenant"
+        subject["organization_id"] = None
+        subject["space_id"] = None
+    return subject
+
+
 def generate_dto_cases(c: CaseCollector, schema: str, schema_doc: dict) -> None:
     base = BASE[schema]
     add_common(c, schema, base)
     props = schema_doc["properties"]
     required = schema_doc["required"]
+
+    optional_fields = [field for field in props if field not in required]
+    if optional_fields:
+        subject = omission_subject(schema, base)
+        omitted_all = copy.deepcopy(subject)
+        for field in optional_fields:
+            omitted_all.pop(field, None)
+        c.add(schema, "all optional fields omitted accepted", omitted_all, True)
+        for field in optional_fields:
+            omitted_one = copy.deepcopy(subject)
+            omitted_one.pop(field, None)
+            c.add(schema, f"optional field {field} omitted accepted", omitted_one, True)
 
     for field in required:
         mutated = copy.deepcopy(base)
@@ -639,7 +682,7 @@ def generate_dto_cases(c: CaseCollector, schema: str, schema_doc: dict) -> None:
         # optional nullable set to null is accepted unless a scope invariant forbids it
         scope_conditional = schema in ("role", "principal-role-assignment", "resource") and field in ("organization_id", "space_id")
         if "anyOf" in prop_doc and field not in required and not scope_conditional:
-            mutated = copy.deepcopy(base)
+            mutated = omission_subject(schema, base)
             mutated[field] = None
             c.add(schema, f"nullable optional {field} set to null accepted", mutated, True)
 
@@ -861,8 +904,15 @@ def generate_dto_cases(c: CaseCollector, schema: str, schema_doc: dict) -> None:
         mutated["owner_principal_id"] = None
         c.add(schema, "standard organization without owner accepted", mutated, True)
         mutated = copy.deepcopy(base)
+        mutated["organization_kind"] = "standard"
+        mutated["owner_principal_id"] = ID["agent"]
+        c.add(schema, "standard organization with owner accepted", mutated, True)
+        mutated = copy.deepcopy(base)
         mutated["owner_principal_id"] = None
-        c.add(schema, "personal organization without owner accepted structurally", mutated, True)
+        c.add(schema, "personal organization with null owner rejected", mutated, False)
+        mutated = copy.deepcopy(base)
+        mutated.pop("owner_principal_id")
+        c.add(schema, "personal organization with omitted owner rejected", mutated, False)
     elif schema == "audit-log":
         for decision in ["allow", "deny", "require_approval"]:
             mutated = copy.deepcopy(base)
@@ -871,6 +921,55 @@ def generate_dto_cases(c: CaseCollector, schema: str, schema_doc: dict) -> None:
         mutated = copy.deepcopy(base)
         mutated["delegated_by_principal_id"] = ID["human"]
         c.add(schema, "delegated audit accepted", mutated, True)
+    elif schema == "auth-session-response":
+        mutated = copy.deepcopy(base)
+        mutated["personal_organization"] = copy.deepcopy(BASE["organization"])
+        c.add(schema, "register session with personal organization accepted", mutated, True)
+        mutated = copy.deepcopy(base)
+        mutated["personal_organization"] = None
+        c.add(schema, "session with null personal organization rejected", mutated, False)
+        mutated = copy.deepcopy(base)
+        mutated["personal_organization"] = {
+            **copy.deepcopy(BASE["organization"]),
+            "owner_principal_id": None,
+        }
+        c.add(schema, "session with invalid personal organization rejected", mutated, False)
+        for token_type in ["bearer", "Basic", "BEARER", "Bearer "]:
+            mutated = copy.deepcopy(base)
+            mutated["token_type"] = token_type
+            c.add(schema, f"token_type {token_type!r} rejected", mutated, False)
+        mutated = copy.deepcopy(base)
+        mutated["access_token"] = ""
+        c.add(schema, "empty access_token rejected", mutated, False)
+        mutated = copy.deepcopy(base)
+        mutated["principal"] = {**copy.deepcopy(BASE["principal"]), "kind": "agent"}
+        c.add(schema, "principal kind mismatch in session rejected", mutated, False)
+    elif schema == "system-tenant-create-response":
+        mutated = copy.deepcopy(base)
+        mutated["personal_organization"] = copy.deepcopy(BASE["organization"])
+        mutated["initial_admin_principal"] = copy.deepcopy(BASE["principal"])
+        c.add(schema, "tenant create with initial admin and personal organization accepted", mutated, True)
+        mutated = copy.deepcopy(base)
+        mutated["personal_organization"] = copy.deepcopy(BASE["organization"])
+        c.add(schema, "tenant create with personal organization and omitted optional admin accepted", mutated, True)
+        mutated = copy.deepcopy(base)
+        mutated["initial_admin_principal"] = copy.deepcopy(BASE["principal"])
+        c.add(schema, "tenant create with admin principal while organization null accepted", mutated, True)
+        mutated = copy.deepcopy(base)
+        mutated["personal_organization"] = copy.deepcopy(BASE["principal"])
+        c.add(schema, "tenant create with wrong personal organization type rejected", mutated, False)
+        mutated = copy.deepcopy(base)
+        mutated["personal_organization"] = {
+            **copy.deepcopy(BASE["organization"]),
+            "owner_principal_id": None,
+        }
+        c.add(schema, "tenant create with invalid personal organization rejected", mutated, False)
+        mutated = copy.deepcopy(base)
+        mutated["initial_admin_principal"] = {
+            **copy.deepcopy(BASE["principal"]),
+            "id": ID["agent"],
+        }
+        c.add(schema, "tenant create with invalid admin principal rejected", mutated, False)
 
 
 def main() -> None:
