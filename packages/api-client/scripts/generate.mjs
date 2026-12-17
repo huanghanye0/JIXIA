@@ -104,7 +104,7 @@ function genConditionalRules(schema, baseExpr) {
     lines.push(`  if (${condition}) {`);
     lines.push(`    if (!(${checkExpression})) {`);
     lines.push(
-      `      ctx.addIssue({ code: z.ZodIssueCode.custom, message: ${JSON.stringify(`conditional rule failed for ${schema.$id ?? "schema"}`)} });`,
+      `      ctx.addIssue({ code: "custom", message: ${JSON.stringify(`conditional rule failed for ${schema.$id ?? "schema"}`)} });`,
     );
     lines.push("    }");
     lines.push("  }");

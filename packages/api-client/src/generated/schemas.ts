@@ -43,7 +43,7 @@ export const organizationMembershipSchema = (z.object({ "id": z.lazy(() => membe
 export const organizationSchema = (z.object({ "id": z.lazy(() => organizationIdSchema), "tenant_id": z.lazy(() => tenantIdSchema), "organization_kind": z.enum(["personal","standard"] as const), "owner_principal_id": z.union([z.lazy(() => principalIdSchema), z.null()]).optional(), "slug": z.lazy(() => slugSchema), "name": z.string(), "status": z.enum(["active","suspended","archived"] as const), "created_at": z.lazy(() => utcTimestampSchema), "updated_at": z.lazy(() => utcTimestampSchema) }).strict().refine((value) => value["id"] !== undefined, { message: "missing required field id" }).refine((value) => value["tenant_id"] !== undefined, { message: "missing required field tenant_id" }).refine((value) => value["organization_kind"] !== undefined, { message: "missing required field organization_kind" }).refine((value) => value["slug"] !== undefined, { message: "missing required field slug" }).refine((value) => value["name"] !== undefined, { message: "missing required field name" }).refine((value) => value["status"] !== undefined, { message: "missing required field status" }).refine((value) => value["created_at"] !== undefined, { message: "missing required field created_at" }).refine((value) => value["updated_at"] !== undefined, { message: "missing required field updated_at" }).superRefine((value, ctx) => {
   if (value["organization_kind"] === "personal") {
     if (!(value["owner_principal_id"] !== undefined && principalIdSchema.safeParse(value["owner_principal_id"]).success)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/organization.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/organization.schema.json" });
     }
   }
 }));
@@ -59,17 +59,17 @@ export const principalIdSchema = z.string().min(40).max(40).regex(new RegExp("^(
 export const principalRoleAssignmentSchema = (z.object({ "id": z.lazy(() => roleAssignmentIdSchema), "tenant_id": z.lazy(() => tenantIdSchema), "principal_id": z.lazy(() => principalIdSchema), "role_id": z.lazy(() => roleIdSchema), "scope_kind": z.enum(["tenant","organization","space"] as const), "organization_id": z.union([z.lazy(() => organizationIdSchema), z.null()]).optional(), "space_id": z.union([z.lazy(() => spaceIdSchema), z.null()]).optional(), "created_at": z.lazy(() => utcTimestampSchema) }).strict().refine((value) => value["id"] !== undefined, { message: "missing required field id" }).refine((value) => value["tenant_id"] !== undefined, { message: "missing required field tenant_id" }).refine((value) => value["principal_id"] !== undefined, { message: "missing required field principal_id" }).refine((value) => value["role_id"] !== undefined, { message: "missing required field role_id" }).refine((value) => value["scope_kind"] !== undefined, { message: "missing required field scope_kind" }).refine((value) => value["created_at"] !== undefined, { message: "missing required field created_at" }).superRefine((value, ctx) => {
   if (value["scope_kind"] === "tenant") {
     if (!((value["organization_id"] === null || value["organization_id"] === undefined) && (value["space_id"] === null || value["space_id"] === undefined))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/principal-role-assignment.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/principal-role-assignment.schema.json" });
     }
   }
   if (value["scope_kind"] === "organization") {
     if (!(value["organization_id"] !== undefined && organizationIdSchema.safeParse(value["organization_id"]).success && (value["space_id"] === null || value["space_id"] === undefined))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/principal-role-assignment.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/principal-role-assignment.schema.json" });
     }
   }
   if (value["scope_kind"] === "space") {
     if (!(value["organization_id"] !== undefined && value["space_id"] !== undefined && organizationIdSchema.safeParse(value["organization_id"]).success && spaceIdSchema.safeParse(value["space_id"]).success)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/principal-role-assignment.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/principal-role-assignment.schema.json" });
     }
   }
 }));
@@ -77,17 +77,17 @@ export const principalRoleAssignmentSchema = (z.object({ "id": z.lazy(() => role
 export const principalSchema = (z.object({ "id": z.lazy(() => principalIdSchema), "tenant_id": z.lazy(() => tenantIdSchema), "kind": z.enum(["human","agent","service"] as const), "email": z.union([z.string(), z.null()]).optional(), "display_name": z.string(), "status": z.enum(["active","suspended","revoked"] as const), "created_at": z.lazy(() => utcTimestampSchema), "updated_at": z.lazy(() => utcTimestampSchema) }).strict().refine((value) => value["id"] !== undefined, { message: "missing required field id" }).refine((value) => value["tenant_id"] !== undefined, { message: "missing required field tenant_id" }).refine((value) => value["kind"] !== undefined, { message: "missing required field kind" }).refine((value) => value["display_name"] !== undefined, { message: "missing required field display_name" }).refine((value) => value["status"] !== undefined, { message: "missing required field status" }).refine((value) => value["created_at"] !== undefined, { message: "missing required field created_at" }).refine((value) => value["updated_at"] !== undefined, { message: "missing required field updated_at" }).superRefine((value, ctx) => {
   if (value["kind"] === "human") {
     if (!((typeof value["id"] === "string" && new RegExp("^usr_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").test(value["id"])))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/principal.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/principal.schema.json" });
     }
   }
   if (value["kind"] === "agent") {
     if (!((typeof value["id"] === "string" && new RegExp("^agt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").test(value["id"])))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/principal.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/principal.schema.json" });
     }
   }
   if (value["kind"] === "service") {
     if (!((typeof value["id"] === "string" && new RegExp("^svc_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").test(value["id"])))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/principal.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/principal.schema.json" });
     }
   }
 }));
@@ -105,17 +105,17 @@ export const resourceScopeSchema = z.union([(z.object({ "kind": z.literal("tenan
 export const resourceSchema = (z.object({ "id": z.lazy(() => resourceIdSchema), "tenant_id": z.lazy(() => tenantIdSchema), "resource_kind": z.lazy(() => resourceKindSchema), "resource_scope": z.enum(["tenant","organization","space"] as const), "organization_id": z.union([z.lazy(() => organizationIdSchema), z.null()]).optional(), "space_id": z.union([z.lazy(() => spaceIdSchema), z.null()]).optional(), "display_name": z.string(), "status": z.enum(["active","archived","deleted"] as const), "created_at": z.lazy(() => utcTimestampSchema), "updated_at": z.lazy(() => utcTimestampSchema) }).strict().refine((value) => value["id"] !== undefined, { message: "missing required field id" }).refine((value) => value["tenant_id"] !== undefined, { message: "missing required field tenant_id" }).refine((value) => value["resource_kind"] !== undefined, { message: "missing required field resource_kind" }).refine((value) => value["resource_scope"] !== undefined, { message: "missing required field resource_scope" }).refine((value) => value["display_name"] !== undefined, { message: "missing required field display_name" }).refine((value) => value["status"] !== undefined, { message: "missing required field status" }).refine((value) => value["created_at"] !== undefined, { message: "missing required field created_at" }).refine((value) => value["updated_at"] !== undefined, { message: "missing required field updated_at" }).superRefine((value, ctx) => {
   if (value["resource_scope"] === "tenant") {
     if (!((value["organization_id"] === null || value["organization_id"] === undefined) && (value["space_id"] === null || value["space_id"] === undefined))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/resource.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/resource.schema.json" });
     }
   }
   if (value["resource_scope"] === "organization") {
     if (!(value["organization_id"] !== undefined && organizationIdSchema.safeParse(value["organization_id"]).success && (value["space_id"] === null || value["space_id"] === undefined))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/resource.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/resource.schema.json" });
     }
   }
   if (value["resource_scope"] === "space") {
     if (!(value["organization_id"] !== undefined && value["space_id"] !== undefined && organizationIdSchema.safeParse(value["organization_id"]).success && spaceIdSchema.safeParse(value["space_id"]).success)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/resource.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/resource.schema.json" });
     }
   }
 }));
@@ -127,17 +127,17 @@ export const roleIdSchema = z.string().min(40).max(40).regex(new RegExp("^rol_[0
 export const roleSchema = (z.object({ "id": z.lazy(() => roleIdSchema), "tenant_id": z.lazy(() => tenantIdSchema), "scope_kind": z.enum(["tenant","organization","space"] as const), "organization_id": z.union([z.lazy(() => organizationIdSchema), z.null()]).optional(), "space_id": z.union([z.lazy(() => spaceIdSchema), z.null()]).optional(), "name": z.string(), "description": z.union([z.string(), z.null()]).optional(), "created_at": z.lazy(() => utcTimestampSchema), "updated_at": z.lazy(() => utcTimestampSchema) }).strict().refine((value) => value["id"] !== undefined, { message: "missing required field id" }).refine((value) => value["tenant_id"] !== undefined, { message: "missing required field tenant_id" }).refine((value) => value["scope_kind"] !== undefined, { message: "missing required field scope_kind" }).refine((value) => value["name"] !== undefined, { message: "missing required field name" }).refine((value) => value["created_at"] !== undefined, { message: "missing required field created_at" }).refine((value) => value["updated_at"] !== undefined, { message: "missing required field updated_at" }).superRefine((value, ctx) => {
   if (value["scope_kind"] === "tenant") {
     if (!((value["organization_id"] === null || value["organization_id"] === undefined) && (value["space_id"] === null || value["space_id"] === undefined))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/role.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/role.schema.json" });
     }
   }
   if (value["scope_kind"] === "organization") {
     if (!(value["organization_id"] !== undefined && organizationIdSchema.safeParse(value["organization_id"]).success && (value["space_id"] === null || value["space_id"] === undefined))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/role.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/role.schema.json" });
     }
   }
   if (value["scope_kind"] === "space") {
     if (!(value["organization_id"] !== undefined && value["space_id"] !== undefined && organizationIdSchema.safeParse(value["organization_id"]).success && spaceIdSchema.safeParse(value["space_id"]).success)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "conditional rule failed for https://schemas.jixia.dev/v1/role.schema.json" });
+      ctx.addIssue({ code: "custom", message: "conditional rule failed for https://schemas.jixia.dev/v1/role.schema.json" });
     }
   }
 }));

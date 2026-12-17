@@ -972,6 +972,20 @@ def generate_dto_cases(c: CaseCollector, schema: str, schema_doc: dict) -> None:
         c.add(schema, "tenant create with invalid admin principal rejected", mutated, False)
 
 
+def generate_cross_engine_boundary_cases(c: CaseCollector) -> None:
+    for schema, field, value in [
+        ("event-envelope", "event_version", 1.5),
+        ("space-configuration", "version", 1.5),
+        ("event-envelope", "hop_count", 1.5),
+    ]:
+        mutated = copy.deepcopy(BASE[schema])
+        mutated[field] = value
+        c.add(schema, f"non-integer float {field} {value} rejected", mutated, False)
+    mutated = copy.deepcopy(BASE["organization"])
+    mutated["__proto__"] = "forbidden"
+    c.add("organization", "explicit __proto__ unknown field rejected", mutated, False)
+
+
 def main() -> None:
     schemas = {
         path.name[:-len(".schema.json")]: json.loads(path.read_text(encoding="utf-8"))
@@ -985,6 +999,7 @@ def main() -> None:
     generate_resource_scope_cases(cases)
     for schema in DTO_SCHEMAS:
         generate_dto_cases(cases, schema, schemas[schema])
+    generate_cross_engine_boundary_cases(cases)
 
     boundary_dir = FIXTURE_DIR / "boundary"
     valid_dir = FIXTURE_DIR / "valid"

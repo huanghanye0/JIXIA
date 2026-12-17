@@ -1105,6 +1105,8 @@ def check_api_client(failures: list[str]) -> None:
                 failures.append(f"TypeScript escape comment in {rel(path)}")
             if re.search(r":\s*any\b", text) or re.search(r"\bas\s+any\b", text) or "<any>" in text:
                 failures.append(f"forbidden any type in {rel(path)}")
+            if "ZodIssueCode" in text:
+                failures.append(f"deprecated ZodIssueCode API in {rel(path)}")
         if path.name in ("react", "react-dom") or path.name.endswith(".tsx"):
             failures.append(f"forbidden UI artifact {rel(path)}")
     generated_schemas = client_dir / "src/generated/schemas.ts"

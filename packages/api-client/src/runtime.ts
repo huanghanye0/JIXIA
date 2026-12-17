@@ -59,7 +59,7 @@ export function isValidUtcTimestamp(value: string): boolean {
 export const runtimeUtcTimestampSchema = z.string().superRefine((value, ctx) => {
   if (!isValidUtcTimestamp(value)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       message: "Invalid canonical RFC 3339 UTC timestamp",
     });
   }
