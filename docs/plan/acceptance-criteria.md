@@ -71,7 +71,7 @@ criterion may be skipped, weakened or replaced by prose.
 - [ ] All object schemas in OpenAPI and `contracts/schemas/v1` use
       `additionalProperties: false`.
 - [ ] Error code table contains the ten frozen codes.
-- [ ] Boundary corpus contains at least 500 cases (currently 1,858 across 48
+- [ ] Boundary corpus contains at least 500 cases (currently 1,862 across 48
       schemas) covering timestamps, whitespace, unknown fields, omitted optional
       fields, cross-field organization owner invariants, tagged unions, enums,
       hop count, max depth and UUID version variants.

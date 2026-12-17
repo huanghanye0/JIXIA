@@ -136,7 +136,7 @@ The contract has 43 paths and 62 operations. The complete OpenAPI document is
 - `pnpm --filter @jixia/api-client run typecheck` runs `tsc --noEmit` in strict
   mode.
 - `pnpm --filter @jixia/api-client run test:differential` compares Rust serde,
-  Ajv 2020-12 JSON Schema and Zod over every committed boundary case (1,858
+  Ajv 2020-12 JSON Schema and Zod over every committed boundary case (1,862
   cases across 48 schemas) and requires zero accept/reject drift.
 - Rust `openapi_conformance` tests validate the OpenAPI version, security
   whitelist, strict object schemas, error codes, parameters and path coverage.

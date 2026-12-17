@@ -118,7 +118,7 @@ type escape hatches.
 
 - [Strict JSON Schema directory](../contracts/schemas/v1): 48 Draft 2020-12
   documents, every object with `additionalProperties: false`.
-- [Boundary corpus](../contracts/fixtures/boundary/cases.jsonl): 1,858
+- [Boundary corpus](../contracts/fixtures/boundary/cases.jsonl): 1,862
   deterministic cases across 48 schemas covering timestamps, whitespace,
   unknown fields, omitted optional fields, cross-field invariants, tagged
   unions, enums, hop count, max depth and UUID variants.
