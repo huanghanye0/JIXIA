@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/tenant.schema.json",
+  "title": "Tenant",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "slug",
+    "name",
+    "status",
+    "allow_self_registration",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+    },
+    "slug": {
+      "$ref": "https://schemas.jixia.dev/v1/slug.schema.json"
+    },
+    "name": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "suspended",
+        "archived"
+      ]
+    },
+    "allow_self_registration": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "updated_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    }
+  }
+}

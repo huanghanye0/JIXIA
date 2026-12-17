@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/organization.schema.json",
+  "title": "Organization",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "tenant_id",
+    "organization_kind",
+    "slug",
+    "name",
+    "status",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "https://schemas.jixia.dev/v1/organization-id.schema.json"
+    },
+    "tenant_id": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+    },
+    "organization_kind": {
+      "type": "string",
+      "enum": [
+        "personal",
+        "standard"
+      ]
+    },
+    "owner_principal_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "slug": {
+      "$ref": "https://schemas.jixia.dev/v1/slug.schema.json"
+    },
+    "name": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "suspended",
+        "archived"
+      ]
+    },
+    "created_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "updated_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "organization_kind": {
+            "const": "personal"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "owner_principal_id"
+        ],
+        "properties": {
+          "owner_principal_id": {
+            "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+          }
+        }
+      }
+    }
+  ]
+}

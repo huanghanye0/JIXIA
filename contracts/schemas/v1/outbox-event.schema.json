@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/outbox-event.schema.json",
+  "title": "OutboxEvent",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "tenant_id",
+    "event_type",
+    "event_version",
+    "correlation_id",
+    "hop_count",
+    "payload",
+    "status",
+    "attempts",
+    "available_at",
+    "created_at"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "https://schemas.jixia.dev/v1/event-id.schema.json"
+    },
+    "tenant_id": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+    },
+    "event_type": {
+      "$ref": "https://schemas.jixia.dev/v1/event-type.schema.json"
+    },
+    "event_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "correlation_id": {
+      "$ref": "https://schemas.jixia.dev/v1/uuid-string.schema.json"
+    },
+    "causation_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/uuid-string.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hop_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8
+    },
+    "actor_principal_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "payload": {
+      "$ref": "https://schemas.jixia.dev/v1/event-payload.schema.json"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "dispatched",
+        "dead_letter"
+      ]
+    },
+    "attempts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "available_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "dispatched_at": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "created_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    }
+  }
+}

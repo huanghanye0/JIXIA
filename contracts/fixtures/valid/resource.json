@@ -1,0 +1,12 @@
+{
+  "id": "res_01900000-0000-7000-8000-00000000010f",
+  "tenant_id": "tnt_01900000-0000-7000-8000-000000000101",
+  "resource_kind": "document",
+  "resource_scope": "space",
+  "organization_id": "org_01900000-0000-7000-8000-000000000102",
+  "space_id": "spc_01900000-0000-7000-8000-000000000107",
+  "display_name": "Design Document",
+  "status": "active",
+  "created_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z"
+}

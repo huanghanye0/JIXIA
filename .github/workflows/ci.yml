@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-contracts-and-deny:
+    name: Rust Contracts, Typestate compile_fail, PBT, Clippy and Cargo-Deny
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256 object format)
+        run: |
+          git init --object-format=sha256
+          git remote add origin \
+            "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 --no-tags origin \
+            "+${{ github.ref }}:refs/remotes/origin/ci"
+          git checkout --detach refs/remotes/origin/ci
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Rust format check
+        run: cargo fmt --all -- --check
+      - name: Rust clippy with warnings denied
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Cargo deny bans and licenses
+        run: cargo deny check bans licenses
+      - name: Workspace tests with PBT, compile_fail and contract parity
+        run: PROPTEST_CASES=1000 cargo test --workspace -- --nocapture
+
+  postgres19-rls-verify:
+    name: PostgreSQL 19 Core Schema DDL, Fail-Closed FORCE RLS and Mutation Gate
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine3.25
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: jixia_verify
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d jixia_verify"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Checkout repository (SHA-256 object format)
+        run: |
+          git init --object-format=sha256
+          git remote add origin \
+            "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 --no-tags origin \
+            "+${{ github.ref }}:refs/remotes/origin/ci"
+          git checkout --detach refs/remotes/origin/ci
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+      - name: Apply core schema DDL
+        env:
+          PGPASSWORD: postgres
+        run: >-
+          psql -h localhost -U postgres -d jixia_verify -v ON_ERROR_STOP=1
+          < contracts/database/v1/core-schema.sql
+      - name: Verify fail-closed FORCE RLS
+        env:
+          PGPASSWORD: postgres
+        run: >-
+          psql -h localhost -U postgres -d jixia_verify -v ON_ERROR_STOP=1
+          < contracts/database/v1/verify-rls.sql
+      - name: Verify RLS mutation gate
+        env:
+          PGPASSWORD: postgres
+        run: >-
+          psql -h localhost -U postgres -d jixia_verify -v ON_ERROR_STOP=1
+          < contracts/database/v1/verify-rls-mutation.sql
+
+  openapi-ts-zod-parity:
+    name: OpenAPI 3.1, TypeScript/Zod Codegen and Three-Way Differential Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256 object format)
+        run: |
+          git init --object-format=sha256
+          git remote add origin \
+            "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 --no-tags origin \
+            "+${{ github.ref }}:refs/remotes/origin/ci"
+          git checkout --detach refs/remotes/origin/ci
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate OpenAPI types and strict Zod schemas
+        run: pnpm --filter @jixia/api-client run gen
+      - name: Assert generated artifacts are drift free
+        run: git diff --exit-code packages/api-client/src/generated
+      - name: TypeScript strict typecheck
+        run: pnpm --filter @jixia/api-client run typecheck
+      - name: Three-way Rust JSON Schema Zod differential gate
+        run: pnpm --filter @jixia/api-client run test:differential
+
+  spec-static-guardrails:
+    name: Foundation Spec Static Integrity, Link, Language and Guardrail Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256 object format)
+        run: |
+          git init --object-format=sha256
+          git remote add origin \
+            "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 --no-tags origin \
+            "+${{ github.ref }}:refs/remotes/origin/ci"
+          git checkout --detach refs/remotes/origin/ci
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run contract and specification guardrails
+        run: python scripts/verify_contracts.py

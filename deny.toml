@@ -1,0 +1,23 @@
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  { crate = "chrono", reason = "All Rust time handling uses jiff and jiff-sqlx; chrono is permanently banned." },
+  { crate = "sqlx", reason = "Phase 0 contract crates must not depend on SQLx." },
+  { crate = "axum", reason = "Phase 0 contract crates must not depend on Axum." },
+  { crate = "tokio", reason = "Phase 0 contract crates must not depend on Tokio." },
+]
+
+[licenses]
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+]
+confidence-threshold = 0.8
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,8 @@
+{
+  "schema": "resource-scope",
+  "value": {
+    "kind": "tenant",
+    "tenant_id": "tnt_01900000-0000-7000-8000-000000000101",
+    "space_id": "spc_01900000-0000-7000-8000-000000000107"
+  }
+}

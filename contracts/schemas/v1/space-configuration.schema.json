@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/space-configuration.schema.json",
+  "title": "SpaceConfiguration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "tenant_id",
+    "space_id",
+    "version",
+    "require_approval_for_high_risk",
+    "allow_agent_autonomy",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "https://schemas.jixia.dev/v1/space-config-id.schema.json"
+    },
+    "tenant_id": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+    },
+    "space_id": {
+      "$ref": "https://schemas.jixia.dev/v1/space-id.schema.json"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "require_approval_for_high_risk": {
+      "type": "boolean"
+    },
+    "allow_agent_autonomy": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "updated_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    }
+  }
+}

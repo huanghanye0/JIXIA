@@ -1,0 +1,14 @@
+{
+  "id": "apr_01900000-0000-7000-8000-000000000112",
+  "tenant_id": "tnt_01900000-0000-7000-8000-000000000101",
+  "space_id": "spc_01900000-0000-7000-8000-000000000107",
+  "requester_principal_id": "agt_01900000-0000-7000-8000-000000000104",
+  "capability_id": "space.content.publish",
+  "resource_id": "res_01900000-0000-7000-8000-00000000010f",
+  "status": "pending",
+  "reason_code": "authz.require_approval",
+  "correlation_id": "01900000-0000-7000-8000-0000000001ff",
+  "created_at": "2026-01-01T00:00:00Z",
+  "decided_at": null,
+  "decided_by_principal_id": null
+}

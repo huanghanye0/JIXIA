@@ -1,0 +1,4785 @@
+"openapi": "3.1.0"
+"info":
+  "title": "JIXIA OS Core API"
+  "version": "1.0.0"
+  "summary": "Phase 1 core HTTP contract for the JIXIA authorization-first collaboration kernel."
+  "license":
+    "name": "MIT OR Apache-2.0"
+"servers":
+  -
+    "url": "/"
+"tags":
+  -
+    "name": "System"
+  -
+    "name": "Auth"
+  -
+    "name": "Tenant"
+  -
+    "name": "Organizations"
+  -
+    "name": "Principals"
+  -
+    "name": "Credentials"
+  -
+    "name": "Memberships"
+  -
+    "name": "Spaces"
+  -
+    "name": "SpacePolicies"
+  -
+    "name": "SpaceConfigurations"
+  -
+    "name": "Roles"
+  -
+    "name": "Permissions"
+  -
+    "name": "RoleAssignments"
+  -
+    "name": "DelegationGrants"
+  -
+    "name": "Authorization"
+  -
+    "name": "Resources"
+  -
+    "name": "AuditLogs"
+"paths":
+  "/healthz":
+    "get":
+      "operationId": "getHealthz"
+      "tags":
+        - "System"
+      "summary": "Liveness probe."
+      "security": []
+      "responses":
+        "200":
+          "description": "Successful operation."
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/readyz":
+    "get":
+      "operationId": "getReadyz"
+      "tags":
+        - "System"
+      "summary": "Readiness probe."
+      "security": []
+      "responses":
+        "200":
+          "description": "Successful operation."
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/auth/login":
+    "post":
+      "operationId": "login"
+      "tags":
+        - "Auth"
+      "summary": "Authenticate a principal in a tenant and issue a bearer session."
+      "security": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/LoginRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/AuthSessionResponse"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/auth/register":
+    "post":
+      "operationId": "register"
+      "tags":
+        - "Auth"
+      "summary": "Self-register when tenant policy allows and return a bearer session with the personal organization."
+      "security": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/RegisterRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/AuthSessionResponse"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/auth/logout":
+    "post":
+      "operationId": "logout"
+      "tags":
+        - "Auth"
+      "summary": "Revoke the current session credential."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "responses":
+        "204":
+          "description": "Successful operation."
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/auth/me":
+    "get":
+      "operationId": "getMe"
+      "tags":
+        - "Auth"
+      "summary": "Return the authenticated principal."
+      "security":
+        -
+          "bearerAuth": []
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Principal"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/system/tenants":
+    "post":
+      "operationId": "createSystemTenant"
+      "tags":
+        - "System"
+      "summary": "Provision a tenant with optional initial admin."
+      "security":
+        -
+          "systemBearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/SystemTenantCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SystemTenantCreateResponse"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/system/tenants/{tenant_id}":
+    "get":
+      "operationId": "getSystemTenant"
+      "tags":
+        - "System"
+      "summary": "Fetch a tenant as platform operator."
+      "security":
+        -
+          "systemBearerAuth": []
+      "parameters":
+        -
+          "name": "tenant_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/TenantId"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Tenant"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/system/tenants/{tenant_id}/bootstrap-admin":
+    "post":
+      "operationId": "bootstrapSystemTenantAdmin"
+      "tags":
+        - "System"
+      "summary": "Create the first admin of an uninitialized tenant."
+      "security":
+        -
+          "systemBearerAuth": []
+      "parameters":
+        -
+          "name": "tenant_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/TenantId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/SystemBootstrapAdminRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Principal"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/tenant":
+    "get":
+      "operationId": "getSelfTenant"
+      "tags":
+        - "Tenant"
+      "summary": "Return the current tenant."
+      "security":
+        -
+          "bearerAuth": []
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Tenant"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "patch":
+      "operationId": "updateSelfTenant"
+      "tags":
+        - "Tenant"
+      "summary": "Update the current tenant."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/TenantUpdateRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Tenant"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/organizations":
+    "get":
+      "operationId": "listOrganizations"
+      "tags":
+        - "Organizations"
+      "summary": "List organizations."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OrganizationList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createOrganization"
+      "tags":
+        - "Organizations"
+      "summary": "Create a standard organization."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OrganizationCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Organization"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/organizations/{organization_id}":
+    "get":
+      "operationId": "getOrganization"
+      "tags":
+        - "Organizations"
+      "summary": "Get an organization."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "organization_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/OrganizationId"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Organization"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "patch":
+      "operationId": "updateOrganization"
+      "tags":
+        - "Organizations"
+      "summary": "Update an organization."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "organization_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/OrganizationId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OrganizationUpdateRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Organization"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/organizations/{organization_id}/transitions":
+    "post":
+      "operationId": "transitionOrganization"
+      "tags":
+        - "Organizations"
+      "summary": "Apply a lifecycle transition."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "organization_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/OrganizationId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/StateTransitionRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Organization"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/principals":
+    "get":
+      "operationId": "listPrincipals"
+      "tags":
+        - "Principals"
+      "summary": "List principals."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/PrincipalList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createPrincipal"
+      "tags":
+        - "Principals"
+      "summary": "Create a principal."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/PrincipalCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Principal"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/principals/{principal_id}":
+    "get":
+      "operationId": "getPrincipal"
+      "tags":
+        - "Principals"
+      "summary": "Get a principal."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "principal_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/PrincipalId"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Principal"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "patch":
+      "operationId": "updatePrincipal"
+      "tags":
+        - "Principals"
+      "summary": "Update a principal."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "principal_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/PrincipalId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/PrincipalUpdateRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Principal"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/principals/{principal_id}/transitions":
+    "post":
+      "operationId": "transitionPrincipal"
+      "tags":
+        - "Principals"
+      "summary": "Apply a principal lifecycle transition."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "principal_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/PrincipalId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/StateTransitionRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Principal"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/principals/{principal_id}/credentials":
+    "get":
+      "operationId": "listCredentials"
+      "tags":
+        - "Credentials"
+      "summary": "List credentials of a principal."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "principal_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/PrincipalId"
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/CredentialList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createCredential"
+      "tags":
+        - "Credentials"
+      "summary": "Create a credential for a principal."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "principal_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/PrincipalId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/CredentialCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Credential"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/principals/{principal_id}/credentials/{credential_id}/revoke":
+    "post":
+      "operationId": "revokeCredential"
+      "tags":
+        - "Credentials"
+      "summary": "Revoke a credential."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "principal_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/PrincipalId"
+        -
+          "name": "credential_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/CredentialId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Credential"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/organizations/{organization_id}/memberships":
+    "get":
+      "operationId": "listOrganizationMemberships"
+      "tags":
+        - "Memberships"
+      "summary": "List organization memberships."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "organization_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/OrganizationId"
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OrganizationMembershipList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createOrganizationMembership"
+      "tags":
+        - "Memberships"
+      "summary": "Invite a principal to an organization."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "organization_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/OrganizationId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OrganizationMembershipCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OrganizationMembership"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/organizations/{organization_id}/memberships/{membership_id}":
+    "patch":
+      "operationId": "updateOrganizationMembership"
+      "tags":
+        - "Memberships"
+      "summary": "Update an organization membership."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "organization_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/OrganizationId"
+        -
+          "name": "membership_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/MembershipId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/OrganizationMembershipUpdateRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OrganizationMembership"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/organizations/{organization_id}/memberships/{membership_id}/transitions":
+    "post":
+      "operationId": "transitionOrganizationMembership"
+      "tags":
+        - "Memberships"
+      "summary": "Apply a membership transition."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "organization_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/OrganizationId"
+        -
+          "name": "membership_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/MembershipId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/StateTransitionRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/OrganizationMembership"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/spaces":
+    "get":
+      "operationId": "listSpaces"
+      "tags":
+        - "Spaces"
+      "summary": "List spaces visible to the caller."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SpaceList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createSpace"
+      "tags":
+        - "Spaces"
+      "summary": "Create a space."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/SpaceCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Space"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/spaces/{space_id}":
+    "get":
+      "operationId": "getSpace"
+      "tags":
+        - "Spaces"
+      "summary": "Get a space."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Space"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "patch":
+      "operationId": "updateSpace"
+      "tags":
+        - "Spaces"
+      "summary": "Update a space."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/SpaceUpdateRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Space"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/spaces/{space_id}/transitions":
+    "post":
+      "operationId": "transitionSpace"
+      "tags":
+        - "Spaces"
+      "summary": "Apply a space lifecycle transition."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/StateTransitionRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Space"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/spaces/{space_id}/policies":
+    "get":
+      "operationId": "listSpacePolicies"
+      "tags":
+        - "SpacePolicies"
+      "summary": "List policies of a space."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SpacePolicyList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createSpacePolicy"
+      "tags":
+        - "SpacePolicies"
+      "summary": "Create a space policy."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/SpacePolicyCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SpacePolicy"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/spaces/{space_id}/policies/{policy_id}":
+    "patch":
+      "operationId": "updateSpacePolicy"
+      "tags":
+        - "SpacePolicies"
+      "summary": "Update a space policy."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+        -
+          "name": "policy_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpacePolicyId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/SpacePolicyUpdateRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SpacePolicy"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/spaces/{space_id}/configuration":
+    "get":
+      "operationId": "getSpaceConfiguration"
+      "tags":
+        - "SpaceConfigurations"
+      "summary": "Get the space configuration."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SpaceConfiguration"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "put":
+      "operationId": "putSpaceConfiguration"
+      "tags":
+        - "SpaceConfigurations"
+      "summary": "Replace the space configuration with optimistic locking."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/SpaceConfigurationPutRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SpaceConfiguration"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/spaces/{space_id}/memberships":
+    "get":
+      "operationId": "listSpaceMemberships"
+      "tags":
+        - "Memberships"
+      "summary": "List space memberships."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SpaceMembershipList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createSpaceMembership"
+      "tags":
+        - "Memberships"
+      "summary": "Add a principal to a space."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/SpaceMembershipCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SpaceMembership"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/spaces/{space_id}/memberships/{membership_id}/transitions":
+    "post":
+      "operationId": "transitionSpaceMembership"
+      "tags":
+        - "Memberships"
+      "summary": "Apply a space membership transition."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "space_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/SpaceId"
+        -
+          "name": "membership_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/MembershipId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/StateTransitionRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/SpaceMembership"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/roles":
+    "get":
+      "operationId": "listRoles"
+      "tags":
+        - "Roles"
+      "summary": "List roles."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/RoleList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createRole"
+      "tags":
+        - "Roles"
+      "summary": "Create a role."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/RoleCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Role"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/roles/{role_id}":
+    "get":
+      "operationId": "getRole"
+      "tags":
+        - "Roles"
+      "summary": "Get a role."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "role_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/RoleId"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Role"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "patch":
+      "operationId": "updateRole"
+      "tags":
+        - "Roles"
+      "summary": "Update a role."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "role_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/RoleId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/RoleUpdateRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Role"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/permissions":
+    "get":
+      "operationId": "listPermissions"
+      "tags":
+        - "Permissions"
+      "summary": "List permissions."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/PermissionList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createPermission"
+      "tags":
+        - "Permissions"
+      "summary": "Create a permission."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/PermissionCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Permission"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/roles/{role_id}/permissions":
+    "get":
+      "operationId": "listRolePermissions"
+      "tags":
+        - "Permissions"
+      "summary": "List permissions bound to a role."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "role_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/RoleId"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/PermissionList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "bindRolePermission"
+      "tags":
+        - "Permissions"
+      "summary": "Bind a permission to a role."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "role_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/RoleId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/RolePermissionBindRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Permission"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/roles/{role_id}/permissions/{permission_id}":
+    "delete":
+      "operationId": "unbindRolePermission"
+      "tags":
+        - "Permissions"
+      "summary": "Unbind a permission from a role."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "role_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/RoleId"
+        -
+          "name": "permission_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/PermissionId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "responses":
+        "204":
+          "description": "Successful operation."
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/role-assignments":
+    "get":
+      "operationId": "listRoleAssignments"
+      "tags":
+        - "RoleAssignments"
+      "summary": "List role assignments."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/PrincipalRoleAssignmentList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createRoleAssignment"
+      "tags":
+        - "RoleAssignments"
+      "summary": "Assign a role to a principal."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/RoleAssignmentCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/PrincipalRoleAssignment"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/delegation-grants":
+    "get":
+      "operationId": "listDelegationGrants"
+      "tags":
+        - "DelegationGrants"
+      "summary": "List delegation grants."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/DelegationGrantList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createDelegationGrant"
+      "tags":
+        - "DelegationGrants"
+      "summary": "Create a single-hop delegation grant."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/DelegationGrantCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/DelegationGrant"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/delegation-grants/{grant_id}":
+    "get":
+      "operationId": "getDelegationGrant"
+      "tags":
+        - "DelegationGrants"
+      "summary": "Get a delegation grant."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "grant_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/DelegationGrantId"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/DelegationGrant"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/delegation-grants/{grant_id}/revoke":
+    "post":
+      "operationId": "revokeDelegationGrant"
+      "tags":
+        - "DelegationGrants"
+      "summary": "Revoke a delegation grant."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "grant_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/DelegationGrantId"
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/DelegationGrant"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/authz/check":
+    "post":
+      "operationId": "checkAuthorization"
+      "tags":
+        - "Authorization"
+      "summary": "Evaluate the three-state PDP decision."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/AuthzCheckRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/AuthzDecisionResponse"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/resources":
+    "get":
+      "operationId": "listResources"
+      "tags":
+        - "Resources"
+      "summary": "List resource registry entries."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ResourceList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      "operationId": "createResource"
+      "tags":
+        - "Resources"
+      "summary": "Register a resource index entry."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/ResourceCreateRequest"
+      "responses":
+        "201":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Resource"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/resources/{resource_id}":
+    "get":
+      "operationId": "getResource"
+      "tags":
+        - "Resources"
+      "summary": "Get a resource index entry."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "name": "resource_id"
+          "in": "path"
+          "required": true
+          "schema":
+            "$ref": "#/components/schemas/ResourceId"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Resource"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/resources/resolve":
+    "post":
+      "operationId": "resolveResource"
+      "tags":
+        - "Resources"
+      "summary": "Resolve a resource reference within the caller tenant."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/IdempotencyKey"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/ResourceResolveRequest"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Resource"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/audit-logs":
+    "get":
+      "operationId": "listAuditLogs"
+      "tags":
+        - "AuditLogs"
+      "summary": "List immutable audit log entries."
+      "security":
+        -
+          "bearerAuth": []
+      "parameters":
+        -
+          "$ref": "#/components/parameters/Cursor"
+        -
+          "$ref": "#/components/parameters/Limit"
+      "responses":
+        "200":
+          "description": "Successful operation."
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/AuditLogList"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "412":
+          "$ref": "#/components/responses/PreconditionFailed"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+"components":
+  "securitySchemes":
+    "bearerAuth":
+      "type": "http"
+      "scheme": "bearer"
+      "bearerFormat": "JWT"
+      "description": "Tenant-scoped principal access token."
+    "systemBearerAuth":
+      "type": "http"
+      "scheme": "bearer"
+      "bearerFormat": "Opaque"
+      "description": "Platform bootstrap token restricted to /api/v1/system/*."
+  "parameters":
+    "IdempotencyKey":
+      "name": "Idempotency-Key"
+      "in": "header"
+      "required": false
+      "description": "Client supplied idempotency key (1..=128 visible ASCII)."
+      "schema":
+        "type": "string"
+        "minLength": 1
+        "maxLength": 128
+        "pattern": "^[\\x21-\\x7E]{1,128}$"
+    "Cursor":
+      "name": "cursor"
+      "in": "query"
+      "required": false
+      "description": "Opaque UUIDv7 keyset cursor."
+      "schema":
+        "type": "string"
+        "maxLength": 256
+    "Limit":
+      "name": "limit"
+      "in": "query"
+      "required": false
+      "description": "Page size."
+      "schema":
+        "type": "integer"
+        "minimum": 1
+        "maximum": 100
+        "default": 20
+  "responses":
+    "BadRequest":
+      "description": "Validation failed (RFC 9457 problem+json)."
+      "content":
+        "application/problem+json":
+          "schema":
+            "$ref": "#/components/schemas/Problem"
+    "Unauthorized":
+      "description": "Authentication failed."
+      "content":
+        "application/problem+json":
+          "schema":
+            "$ref": "#/components/schemas/Problem"
+    "Forbidden":
+      "description": "Authorization denied."
+      "content":
+        "application/problem+json":
+          "schema":
+            "$ref": "#/components/schemas/Problem"
+    "NotFound":
+      "description": "Resource not found."
+      "content":
+        "application/problem+json":
+          "schema":
+            "$ref": "#/components/schemas/Problem"
+    "Conflict":
+      "description": "State or uniqueness conflict."
+      "content":
+        "application/problem+json":
+          "schema":
+            "$ref": "#/components/schemas/Problem"
+    "PreconditionFailed":
+      "description": "Optimistic lock precondition failed."
+      "content":
+        "application/problem+json":
+          "schema":
+            "$ref": "#/components/schemas/Problem"
+    "RateLimited":
+      "description": "Rate limit exceeded."
+      "content":
+        "application/problem+json":
+          "schema":
+            "$ref": "#/components/schemas/Problem"
+    "InternalError":
+      "description": "Unexpected server error."
+      "content":
+        "application/problem+json":
+          "schema":
+            "$ref": "#/components/schemas/Problem"
+  "schemas":
+    "ErrorCode":
+      "type": "string"
+      "enum":
+        - "UNAUTHENTICATED"
+        - "FORBIDDEN"
+        - "NOT_FOUND"
+        - "VALIDATION_FAILED"
+        - "CONFLICT"
+        - "IDEMPOTENCY_KEY_CONFLICT"
+        - "INVALID_STATE_TRANSITION"
+        - "RATE_LIMITED"
+        - "PRECONDITION_FAILED"
+        - "INTERNAL_ERROR"
+    "ErrorDetail":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "field":
+          "type": "string"
+        "message":
+          "type": "string"
+        "code":
+          "$ref": "#/components/schemas/ErrorCode"
+      "required":
+        - "field"
+        - "message"
+    "Problem":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "type":
+          "type": "string"
+        "title":
+          "type": "string"
+        "status":
+          "type": "integer"
+          "minimum": 100
+          "maximum": 599
+        "detail":
+          "type": "string"
+        "instance":
+          "type": "string"
+        "code":
+          "$ref": "#/components/schemas/ErrorCode"
+        "trace_id":
+          "type": "string"
+        "errors":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/ErrorDetail"
+      "required":
+        - "type"
+        - "title"
+        - "status"
+        - "code"
+    "AgentRunId":
+      "title": "AgentRunId"
+      "type": "string"
+      "pattern": "^run_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "AgentRun":
+      "title": "AgentRun"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "space_id"
+        - "agent_principal_id"
+        - "status"
+        - "correlation_id"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/AgentRunId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "space_id":
+          "$ref": "#/components/schemas/SpaceId"
+        "agent_principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "status":
+          "type": "string"
+          "enum":
+            - "created"
+            - "queued"
+            - "running"
+            - "waiting_for_tool"
+            - "waiting_for_approval"
+            - "paused"
+            - "completed"
+            - "failed"
+            - "cancelled"
+            - "timed_out"
+        "correlation_id":
+          "$ref": "#/components/schemas/UuidString"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "completed_at":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UtcTimestamp"
+            -
+              "type": "null"
+    "ApprovalRequestId":
+      "title": "ApprovalRequestId"
+      "type": "string"
+      "pattern": "^apr_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "ApprovalRequest":
+      "title": "ApprovalRequest"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "requester_principal_id"
+        - "capability_id"
+        - "status"
+        - "reason_code"
+        - "correlation_id"
+        - "created_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/ApprovalRequestId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "space_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/SpaceId"
+            -
+              "type": "null"
+        "requester_principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "capability_id":
+          "$ref": "#/components/schemas/CapabilityId"
+        "resource_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/ResourceId"
+            -
+              "type": "null"
+        "status":
+          "type": "string"
+          "enum":
+            - "pending"
+            - "approved"
+            - "rejected"
+            - "expired"
+        "reason_code":
+          "$ref": "#/components/schemas/ReasonCode"
+        "correlation_id":
+          "$ref": "#/components/schemas/UuidString"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "decided_at":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UtcTimestamp"
+            -
+              "type": "null"
+        "decided_by_principal_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/PrincipalId"
+            -
+              "type": "null"
+    "AuditLogId":
+      "title": "AuditLogId"
+      "type": "string"
+      "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "AuditLog":
+      "title": "AuditLog"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "occurred_at"
+        - "action"
+        - "resource_kind"
+        - "decision"
+        - "reason_code"
+        - "correlation_id"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/AuditLogId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "occurred_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "actor_principal_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/PrincipalId"
+            -
+              "type": "null"
+        "delegated_by_principal_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/PrincipalId"
+            -
+              "type": "null"
+        "action":
+          "type": "string"
+        "resource_kind":
+          "$ref": "#/components/schemas/ResourceKind"
+        "resource_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/ResourceId"
+            -
+              "type": "null"
+        "decision":
+          "type": "string"
+          "enum":
+            - "allow"
+            - "deny"
+            - "require_approval"
+        "reason_code":
+          "$ref": "#/components/schemas/ReasonCode"
+        "correlation_id":
+          "$ref": "#/components/schemas/UuidString"
+        "event_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/EventId"
+            -
+              "type": "null"
+    "AuthSessionResponse":
+      "title": "AuthSessionResponse"
+      "description": "Strict login and registration session response with bearer credential metadata."
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "access_token"
+        - "token_type"
+        - "expires_at"
+        - "principal"
+      "properties":
+        "access_token":
+          "type": "string"
+          "minLength": 1
+        "token_type":
+          "type": "string"
+          "const": "Bearer"
+        "expires_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "principal":
+          "$ref": "#/components/schemas/Principal"
+        "personal_organization":
+          "$ref": "#/components/schemas/Organization"
+          "description": "Included when registration atomically creates the personal organization."
+    "CapabilityId":
+      "title": "CapabilityId"
+      "type": "string"
+      "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$"
+      "minLength": 1
+      "maxLength": 128
+    "CredentialId":
+      "title": "CredentialId"
+      "type": "string"
+      "pattern": "^crd_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "Credential":
+      "title": "Credential"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "principal_id"
+        - "credential_kind"
+        - "status"
+        - "created_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/CredentialId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "credential_kind":
+          "type": "string"
+          "enum":
+            - "password"
+            - "api_token"
+            - "service_key"
+        "status":
+          "type": "string"
+          "enum":
+            - "active"
+            - "revoked"
+        "expires_at":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UtcTimestamp"
+            -
+              "type": "null"
+        "revoked_at":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UtcTimestamp"
+            -
+              "type": "null"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+    "DelegationGrantId":
+      "title": "DelegationGrantId"
+      "type": "string"
+      "pattern": "^del_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "DelegationGrant":
+      "title": "DelegationGrant"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "delegator_principal_id"
+        - "delegate_principal_id"
+        - "capabilities"
+        - "max_depth"
+        - "status"
+        - "expires_at"
+        - "created_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/DelegationGrantId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "delegator_principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "delegate_principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "capabilities":
+          "type": "array"
+          "minItems": 1
+          "items":
+            "$ref": "#/components/schemas/CapabilityId"
+        "max_depth":
+          "type": "integer"
+          "const": 1
+        "status":
+          "type": "string"
+          "enum":
+            - "active"
+            - "expired"
+            - "revoked"
+        "expires_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "revoked_at":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UtcTimestamp"
+            -
+              "type": "null"
+    "EventEnvelope":
+      "title": "EventEnvelope"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "event_id"
+        - "event_type"
+        - "event_version"
+        - "tenant_id"
+        - "correlation_id"
+        - "hop_count"
+        - "payload"
+        - "occurred_at"
+      "properties":
+        "event_id":
+          "$ref": "#/components/schemas/EventId"
+        "event_type":
+          "$ref": "#/components/schemas/EventType"
+        "event_version":
+          "type": "integer"
+          "minimum": 1
+          "maximum": 4294967295
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "correlation_id":
+          "$ref": "#/components/schemas/UuidString"
+        "causation_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UuidString"
+            -
+              "type": "null"
+        "hop_count":
+          "type": "integer"
+          "minimum": 0
+          "maximum": 8
+        "actor_principal_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/PrincipalId"
+            -
+              "type": "null"
+        "payload":
+          "$ref": "#/components/schemas/EventPayload"
+        "occurred_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+    "EventId":
+      "title": "EventId"
+      "type": "string"
+      "pattern": "^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "EventPayload":
+      "title": "EventPayload"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "entity_type"
+        - "entity_id"
+        - "operation"
+      "properties":
+        "entity_type":
+          "type": "string"
+          "enum":
+            - "tenant"
+            - "organization"
+            - "principal"
+            - "credential"
+            - "space"
+            - "membership"
+            - "space_policy"
+            - "space_configuration"
+            - "role"
+            - "permission"
+            - "role_assignment"
+            - "delegation_grant"
+            - "resource"
+            - "approval_request"
+            - "agent_run"
+        "entity_id":
+          "type": "string"
+          "pattern": "^(?:tnt|org|usr|agt|svc|crd|spc|mbr|pol|cfg|rol|prm|asn|del|res|aud|evt|apr|run)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          "minLength": 40
+          "maxLength": 40
+        "operation":
+          "type": "string"
+          "enum":
+            - "created"
+            - "updated"
+            - "deleted"
+            - "transitioned"
+            - "revoked"
+    "EventType":
+      "title": "EventType"
+      "type": "string"
+      "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$"
+      "minLength": 1
+      "maxLength": 128
+    "MembershipId":
+      "title": "MembershipId"
+      "type": "string"
+      "pattern": "^mbr_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "OrganizationId":
+      "title": "OrganizationId"
+      "type": "string"
+      "pattern": "^org_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "OrganizationMembership":
+      "title": "OrganizationMembership"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "organization_id"
+        - "principal_id"
+        - "member_role"
+        - "status"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/MembershipId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "organization_id":
+          "$ref": "#/components/schemas/OrganizationId"
+        "principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "member_role":
+          "type": "string"
+          "enum":
+            - "owner"
+            - "admin"
+            - "member"
+        "status":
+          "type": "string"
+          "enum":
+            - "invited"
+            - "active"
+            - "suspended"
+            - "left"
+            - "revoked"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+    "Organization":
+      "title": "Organization"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "organization_kind"
+        - "slug"
+        - "name"
+        - "status"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/OrganizationId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "organization_kind":
+          "type": "string"
+          "enum":
+            - "personal"
+            - "standard"
+        "owner_principal_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/PrincipalId"
+            -
+              "type": "null"
+        "slug":
+          "$ref": "#/components/schemas/Slug"
+        "name":
+          "type": "string"
+        "status":
+          "type": "string"
+          "enum":
+            - "active"
+            - "suspended"
+            - "archived"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+      "allOf":
+        -
+          "if":
+            "properties":
+              "organization_kind":
+                "const": "personal"
+          "then":
+            "required":
+              - "owner_principal_id"
+            "properties":
+              "owner_principal_id":
+                "$ref": "#/components/schemas/PrincipalId"
+    "OutboxEvent":
+      "title": "OutboxEvent"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "event_type"
+        - "event_version"
+        - "correlation_id"
+        - "hop_count"
+        - "payload"
+        - "status"
+        - "attempts"
+        - "available_at"
+        - "created_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/EventId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "event_type":
+          "$ref": "#/components/schemas/EventType"
+        "event_version":
+          "type": "integer"
+          "minimum": 1
+          "maximum": 4294967295
+        "correlation_id":
+          "$ref": "#/components/schemas/UuidString"
+        "causation_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UuidString"
+            -
+              "type": "null"
+        "hop_count":
+          "type": "integer"
+          "minimum": 0
+          "maximum": 8
+        "actor_principal_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/PrincipalId"
+            -
+              "type": "null"
+        "payload":
+          "$ref": "#/components/schemas/EventPayload"
+        "status":
+          "type": "string"
+          "enum":
+            - "pending"
+            - "dispatched"
+            - "dead_letter"
+        "attempts":
+          "type": "integer"
+          "minimum": 0
+          "maximum": 4294967295
+        "available_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "dispatched_at":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UtcTimestamp"
+            -
+              "type": "null"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+    "PermissionId":
+      "title": "PermissionId"
+      "type": "string"
+      "pattern": "^prm_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "Permission":
+      "title": "Permission"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "capability_id"
+        - "risk_level"
+        - "description"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/PermissionId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "capability_id":
+          "$ref": "#/components/schemas/CapabilityId"
+        "risk_level":
+          "type": "string"
+          "enum":
+            - "low"
+            - "medium"
+            - "high"
+            - "critical"
+        "description":
+          "type": "string"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+    "PrincipalId":
+      "title": "PrincipalId"
+      "type": "string"
+      "pattern": "^(?:usr_|agt_|svc_)[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "PrincipalRoleAssignment":
+      "title": "PrincipalRoleAssignment"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "principal_id"
+        - "role_id"
+        - "scope_kind"
+        - "created_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/RoleAssignmentId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "role_id":
+          "$ref": "#/components/schemas/RoleId"
+        "scope_kind":
+          "type": "string"
+          "enum":
+            - "tenant"
+            - "organization"
+            - "space"
+        "organization_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/OrganizationId"
+            -
+              "type": "null"
+        "space_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/SpaceId"
+            -
+              "type": "null"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+      "allOf":
+        -
+          "if":
+            "properties":
+              "scope_kind":
+                "const": "tenant"
+          "then":
+            "properties":
+              "organization_id":
+                "type": "null"
+              "space_id":
+                "type": "null"
+        -
+          "if":
+            "properties":
+              "scope_kind":
+                "const": "organization"
+          "then":
+            "required":
+              - "organization_id"
+            "properties":
+              "organization_id":
+                "$ref": "#/components/schemas/OrganizationId"
+              "space_id":
+                "type": "null"
+        -
+          "if":
+            "properties":
+              "scope_kind":
+                "const": "space"
+          "then":
+            "required":
+              - "organization_id"
+              - "space_id"
+            "properties":
+              "organization_id":
+                "$ref": "#/components/schemas/OrganizationId"
+              "space_id":
+                "$ref": "#/components/schemas/SpaceId"
+    "Principal":
+      "title": "Principal"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "kind"
+        - "display_name"
+        - "status"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "kind":
+          "type": "string"
+          "enum":
+            - "human"
+            - "agent"
+            - "service"
+        "email":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+        "display_name":
+          "type": "string"
+        "status":
+          "type": "string"
+          "enum":
+            - "active"
+            - "suspended"
+            - "revoked"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+      "allOf":
+        -
+          "if":
+            "properties":
+              "kind":
+                "const": "human"
+          "then":
+            "properties":
+              "id":
+                "type": "string"
+                "pattern": "^usr_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        -
+          "if":
+            "properties":
+              "kind":
+                "const": "agent"
+          "then":
+            "properties":
+              "id":
+                "type": "string"
+                "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        -
+          "if":
+            "properties":
+              "kind":
+                "const": "service"
+          "then":
+            "properties":
+              "id":
+                "type": "string"
+                "pattern": "^svc_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    "ReasonCode":
+      "title": "ReasonCode"
+      "type": "string"
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+      "minLength": 1
+      "maxLength": 128
+    "ResourceId":
+      "title": "ResourceId"
+      "type": "string"
+      "pattern": "^res_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "ResourceKind":
+      "title": "ResourceKind"
+      "type": "string"
+      "pattern": "^[a-z][a-z0-9_]*$"
+      "minLength": 1
+      "maxLength": 64
+    "ResourceRef":
+      "title": "ResourceRef"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "resource_id"
+        - "scope"
+      "properties":
+        "resource_id":
+          "$ref": "#/components/schemas/ResourceId"
+        "scope":
+          "$ref": "#/components/schemas/ResourceScope"
+    "ResourceScope":
+      "title": "ResourceScope"
+      "oneOf":
+        -
+          "type": "object"
+          "additionalProperties": false
+          "required":
+            - "kind"
+            - "tenant_id"
+          "properties":
+            "kind":
+              "const": "tenant"
+            "tenant_id":
+              "$ref": "#/components/schemas/TenantId"
+        -
+          "type": "object"
+          "additionalProperties": false
+          "required":
+            - "kind"
+            - "tenant_id"
+            - "organization_id"
+          "properties":
+            "kind":
+              "const": "organization"
+            "tenant_id":
+              "$ref": "#/components/schemas/TenantId"
+            "organization_id":
+              "$ref": "#/components/schemas/OrganizationId"
+        -
+          "type": "object"
+          "additionalProperties": false
+          "required":
+            - "kind"
+            - "tenant_id"
+            - "organization_id"
+            - "space_id"
+          "properties":
+            "kind":
+              "const": "space"
+            "tenant_id":
+              "$ref": "#/components/schemas/TenantId"
+            "organization_id":
+              "$ref": "#/components/schemas/OrganizationId"
+            "space_id":
+              "$ref": "#/components/schemas/SpaceId"
+    "Resource":
+      "title": "Resource"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "resource_kind"
+        - "resource_scope"
+        - "display_name"
+        - "status"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/ResourceId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "resource_kind":
+          "$ref": "#/components/schemas/ResourceKind"
+        "resource_scope":
+          "type": "string"
+          "enum":
+            - "tenant"
+            - "organization"
+            - "space"
+        "organization_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/OrganizationId"
+            -
+              "type": "null"
+        "space_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/SpaceId"
+            -
+              "type": "null"
+        "display_name":
+          "type": "string"
+        "status":
+          "type": "string"
+          "enum":
+            - "active"
+            - "archived"
+            - "deleted"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+      "allOf":
+        -
+          "if":
+            "properties":
+              "resource_scope":
+                "const": "tenant"
+          "then":
+            "properties":
+              "organization_id":
+                "type": "null"
+              "space_id":
+                "type": "null"
+        -
+          "if":
+            "properties":
+              "resource_scope":
+                "const": "organization"
+          "then":
+            "required":
+              - "organization_id"
+            "properties":
+              "organization_id":
+                "$ref": "#/components/schemas/OrganizationId"
+              "space_id":
+                "type": "null"
+        -
+          "if":
+            "properties":
+              "resource_scope":
+                "const": "space"
+          "then":
+            "required":
+              - "organization_id"
+              - "space_id"
+            "properties":
+              "organization_id":
+                "$ref": "#/components/schemas/OrganizationId"
+              "space_id":
+                "$ref": "#/components/schemas/SpaceId"
+    "RoleAssignmentId":
+      "title": "RoleAssignmentId"
+      "type": "string"
+      "pattern": "^asn_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "RoleId":
+      "title": "RoleId"
+      "type": "string"
+      "pattern": "^rol_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "Role":
+      "title": "Role"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "scope_kind"
+        - "name"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/RoleId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "scope_kind":
+          "type": "string"
+          "enum":
+            - "tenant"
+            - "organization"
+            - "space"
+        "organization_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/OrganizationId"
+            -
+              "type": "null"
+        "space_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/SpaceId"
+            -
+              "type": "null"
+        "name":
+          "type": "string"
+        "description":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+      "allOf":
+        -
+          "if":
+            "properties":
+              "scope_kind":
+                "const": "tenant"
+          "then":
+            "properties":
+              "organization_id":
+                "type": "null"
+              "space_id":
+                "type": "null"
+        -
+          "if":
+            "properties":
+              "scope_kind":
+                "const": "organization"
+          "then":
+            "required":
+              - "organization_id"
+            "properties":
+              "organization_id":
+                "$ref": "#/components/schemas/OrganizationId"
+              "space_id":
+                "type": "null"
+        -
+          "if":
+            "properties":
+              "scope_kind":
+                "const": "space"
+          "then":
+            "required":
+              - "organization_id"
+              - "space_id"
+            "properties":
+              "organization_id":
+                "$ref": "#/components/schemas/OrganizationId"
+              "space_id":
+                "$ref": "#/components/schemas/SpaceId"
+    "Slug":
+      "title": "Slug"
+      "type": "string"
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+      "minLength": 1
+      "maxLength": 64
+    "SpaceConfigId":
+      "title": "SpaceConfigId"
+      "type": "string"
+      "pattern": "^cfg_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "SpaceConfiguration":
+      "title": "SpaceConfiguration"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "space_id"
+        - "version"
+        - "require_approval_for_high_risk"
+        - "allow_agent_autonomy"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/SpaceConfigId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "space_id":
+          "$ref": "#/components/schemas/SpaceId"
+        "version":
+          "type": "integer"
+          "minimum": 1
+          "maximum": 4294967295
+        "require_approval_for_high_risk":
+          "type": "boolean"
+        "allow_agent_autonomy":
+          "type": "boolean"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+    "SpaceId":
+      "title": "SpaceId"
+      "type": "string"
+      "pattern": "^spc_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "SpaceMembership":
+      "title": "SpaceMembership"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "space_id"
+        - "organization_id"
+        - "principal_id"
+        - "status"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/MembershipId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "space_id":
+          "$ref": "#/components/schemas/SpaceId"
+        "organization_id":
+          "$ref": "#/components/schemas/OrganizationId"
+        "principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "status":
+          "type": "string"
+          "enum":
+            - "invited"
+            - "active"
+            - "suspended"
+            - "left"
+            - "revoked"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+    "SpacePolicyId":
+      "title": "SpacePolicyId"
+      "type": "string"
+      "pattern": "^pol_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "SpacePolicy":
+      "title": "SpacePolicy"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "space_id"
+        - "effect"
+        - "capability_id"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/SpacePolicyId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "space_id":
+          "$ref": "#/components/schemas/SpaceId"
+        "effect":
+          "type": "string"
+          "enum":
+            - "allow"
+            - "deny"
+            - "require_approval"
+        "principal_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/PrincipalId"
+            -
+              "type": "null"
+        "principal_kind":
+          "anyOf":
+            -
+              "type": "string"
+              "enum":
+                - "human"
+                - "agent"
+                - "service"
+            -
+              "type": "null"
+        "capability_id":
+          "$ref": "#/components/schemas/CapabilityId"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+    "Space":
+      "title": "Space"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "tenant_id"
+        - "organization_id"
+        - "slug"
+        - "name"
+        - "visibility"
+        - "status"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/SpaceId"
+        "tenant_id":
+          "$ref": "#/components/schemas/TenantId"
+        "organization_id":
+          "$ref": "#/components/schemas/OrganizationId"
+        "slug":
+          "$ref": "#/components/schemas/Slug"
+        "name":
+          "type": "string"
+        "visibility":
+          "type": "string"
+          "enum":
+            - "private"
+            - "organization"
+            - "public"
+        "status":
+          "type": "string"
+          "enum":
+            - "active"
+            - "archived"
+            - "deleted"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "deleted_at":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UtcTimestamp"
+            -
+              "type": "null"
+    "SystemTenantCreateResponse":
+      "title": "SystemTenantCreateResponse"
+      "description": "Strict system tenant provisioning response with optional admin and personal organization."
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "tenant"
+        - "personal_organization"
+      "properties":
+        "tenant":
+          "$ref": "#/components/schemas/Tenant"
+        "personal_organization":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/Organization"
+            -
+              "type": "null"
+          "description": "Returned only when initial_admin is supplied; otherwise null."
+        "initial_admin_principal":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/Principal"
+            -
+              "type": "null"
+          "description": "Returned only when initial_admin is supplied; otherwise null or omitted."
+    "TenantId":
+      "title": "TenantId"
+      "type": "string"
+      "pattern": "^tnt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      "minLength": 40
+      "maxLength": 40
+    "Tenant":
+      "title": "Tenant"
+      "type": "object"
+      "additionalProperties": false
+      "required":
+        - "id"
+        - "slug"
+        - "name"
+        - "status"
+        - "allow_self_registration"
+        - "created_at"
+        - "updated_at"
+      "properties":
+        "id":
+          "$ref": "#/components/schemas/TenantId"
+        "slug":
+          "$ref": "#/components/schemas/Slug"
+        "name":
+          "type": "string"
+        "status":
+          "type": "string"
+          "enum":
+            - "active"
+            - "suspended"
+            - "archived"
+        "allow_self_registration":
+          "type": "boolean"
+        "created_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+        "updated_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+    "UtcTimestamp":
+      "title": "UtcTimestamp"
+      "description": "Canonical RFC 3339 UTC timestamp ending in Z within the jiff representable range."
+      "type": "string"
+      "format": "date-time"
+      "pattern": "^((?:000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-8][0-9]{3}|9[0-8][0-9]{2}|99[0-8][0-9]|999[0-8])-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,9})?Z|9999-(?:0[1-9]|1[0-1])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,9})?Z|9999-12-(?:0[1-9]|[12][0-9])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,9})?Z|9999-12-30T(?:[01][0-9]|2[0-1]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,9})?Z|9999-12-30T22:00:00(?:\\.[0-9]{1,9})?Z)$"
+      "minLength": 20
+      "maxLength": 30
+    "UuidString":
+      "title": "UuidString"
+      "type": "string"
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      "minLength": 36
+      "maxLength": 36
+    "LoginRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "tenant_slug":
+          "type": "string"
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "maxLength": 64
+        "email":
+          "type": "string"
+        "password":
+          "type": "string"
+          "minLength": 1
+      "required":
+        - "tenant_slug"
+        - "email"
+        - "password"
+    "RegisterRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "tenant_slug":
+          "type": "string"
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "maxLength": 64
+        "email":
+          "type": "string"
+        "password":
+          "type": "string"
+          "minLength": 1
+        "display_name":
+          "type": "string"
+      "required":
+        - "tenant_slug"
+        - "email"
+        - "password"
+        - "display_name"
+    "InitialAdmin":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "email":
+          "type": "string"
+        "display_name":
+          "type": "string"
+        "password":
+          "type": "string"
+          "minLength": 1
+      "required":
+        - "email"
+        - "display_name"
+        - "password"
+    "SystemTenantCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "slug":
+          "type": "string"
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "maxLength": 64
+        "name":
+          "type": "string"
+        "initial_admin":
+          "$ref": "#/components/schemas/InitialAdmin"
+      "required":
+        - "slug"
+        - "name"
+    "SystemBootstrapAdminRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "email":
+          "type": "string"
+        "display_name":
+          "type": "string"
+        "password":
+          "type": "string"
+          "minLength": 1
+      "required":
+        - "email"
+        - "display_name"
+        - "password"
+    "TenantUpdateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "name":
+          "type": "string"
+        "allow_self_registration":
+          "type": "boolean"
+    "OrganizationCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "slug":
+          "type": "string"
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "maxLength": 64
+        "name":
+          "type": "string"
+      "required":
+        - "slug"
+        - "name"
+    "OrganizationUpdateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "slug":
+          "type": "string"
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "maxLength": 64
+        "name":
+          "type": "string"
+    "StateTransitionRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "to_status":
+          "type": "string"
+          "minLength": 1
+      "required":
+        - "to_status"
+    "PrincipalCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "kind":
+          "type": "string"
+          "enum":
+            - "human"
+            - "agent"
+            - "service"
+        "email":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+        "display_name":
+          "type": "string"
+      "required":
+        - "kind"
+        - "display_name"
+    "PrincipalUpdateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "email":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+        "display_name":
+          "type": "string"
+    "CredentialCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "credential_kind":
+          "type": "string"
+          "enum":
+            - "password"
+            - "api_token"
+            - "service_key"
+        "secret":
+          "type": "string"
+          "minLength": 1
+        "expires_at":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/UtcTimestamp"
+            -
+              "type": "null"
+      "required":
+        - "credential_kind"
+        - "secret"
+    "OrganizationMembershipCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "member_role":
+          "type": "string"
+          "enum":
+            - "owner"
+            - "admin"
+            - "member"
+      "required":
+        - "principal_id"
+        - "member_role"
+    "OrganizationMembershipUpdateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "member_role":
+          "type": "string"
+          "enum":
+            - "owner"
+            - "admin"
+            - "member"
+      "required":
+        - "member_role"
+    "SpaceCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "organization_id":
+          "$ref": "#/components/schemas/OrganizationId"
+        "slug":
+          "type": "string"
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "maxLength": 64
+        "name":
+          "type": "string"
+        "visibility":
+          "type": "string"
+          "enum":
+            - "private"
+            - "organization"
+            - "public"
+      "required":
+        - "organization_id"
+        - "slug"
+        - "name"
+        - "visibility"
+    "SpaceUpdateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "slug":
+          "type": "string"
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "maxLength": 64
+        "name":
+          "type": "string"
+        "visibility":
+          "type": "string"
+          "enum":
+            - "private"
+            - "organization"
+            - "public"
+    "SpacePolicyCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "effect":
+          "type": "string"
+          "enum":
+            - "allow"
+            - "deny"
+            - "require_approval"
+        "principal_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/PrincipalId"
+            -
+              "type": "null"
+        "principal_kind":
+          "anyOf":
+            -
+              "type": "string"
+              "enum":
+                - "human"
+                - "agent"
+                - "service"
+            -
+              "type": "null"
+        "capability_id":
+          "$ref": "#/components/schemas/CapabilityId"
+      "required":
+        - "effect"
+        - "capability_id"
+    "SpacePolicyUpdateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "effect":
+          "type": "string"
+          "enum":
+            - "allow"
+            - "deny"
+            - "require_approval"
+        "principal_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/PrincipalId"
+            -
+              "type": "null"
+        "principal_kind":
+          "anyOf":
+            -
+              "type": "string"
+              "enum":
+                - "human"
+                - "agent"
+                - "service"
+            -
+              "type": "null"
+        "capability_id":
+          "$ref": "#/components/schemas/CapabilityId"
+    "SpaceConfigurationPutRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "version":
+          "type": "integer"
+          "minimum": 1
+          "maximum": 4294967295
+        "require_approval_for_high_risk":
+          "type": "boolean"
+        "allow_agent_autonomy":
+          "type": "boolean"
+      "required":
+        - "version"
+        - "require_approval_for_high_risk"
+        - "allow_agent_autonomy"
+    "SpaceMembershipCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+      "required":
+        - "principal_id"
+    "RoleCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "scope_kind":
+          "type": "string"
+          "enum":
+            - "tenant"
+            - "organization"
+            - "space"
+        "organization_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/OrganizationId"
+            -
+              "type": "null"
+        "space_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/SpaceId"
+            -
+              "type": "null"
+        "name":
+          "type": "string"
+        "description":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "scope_kind"
+        - "name"
+    "RoleUpdateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "name":
+          "type": "string"
+        "description":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+    "PermissionCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "capability_id":
+          "$ref": "#/components/schemas/CapabilityId"
+        "risk_level":
+          "type": "string"
+          "enum":
+            - "low"
+            - "medium"
+            - "high"
+            - "critical"
+        "description":
+          "type": "string"
+      "required":
+        - "capability_id"
+        - "risk_level"
+        - "description"
+    "RolePermissionBindRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "permission_id":
+          "$ref": "#/components/schemas/PermissionId"
+      "required":
+        - "permission_id"
+    "RoleAssignmentCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "role_id":
+          "$ref": "#/components/schemas/RoleId"
+        "scope_kind":
+          "type": "string"
+          "enum":
+            - "tenant"
+            - "organization"
+            - "space"
+        "organization_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/OrganizationId"
+            -
+              "type": "null"
+        "space_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/SpaceId"
+            -
+              "type": "null"
+      "required":
+        - "principal_id"
+        - "role_id"
+        - "scope_kind"
+    "DelegationGrantCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "delegator_principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "delegate_principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "capabilities":
+          "type": "array"
+          "minItems": 1
+          "items":
+            "$ref": "#/components/schemas/CapabilityId"
+        "max_depth":
+          "type": "integer"
+          "const": 1
+        "expires_at":
+          "$ref": "#/components/schemas/UtcTimestamp"
+      "required":
+        - "delegator_principal_id"
+        - "delegate_principal_id"
+        - "capabilities"
+        - "max_depth"
+        - "expires_at"
+    "AuthzCheckRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "principal_id":
+          "$ref": "#/components/schemas/PrincipalId"
+        "capability_id":
+          "$ref": "#/components/schemas/CapabilityId"
+        "scope":
+          "$ref": "#/components/schemas/ResourceScope"
+      "required":
+        - "principal_id"
+        - "capability_id"
+        - "scope"
+    "AuthzDecisionResponse":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "decision":
+          "type": "string"
+          "enum":
+            - "allow"
+            - "deny"
+            - "require_approval"
+        "reason_code":
+          "type": "string"
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+          "maxLength": 128
+      "required":
+        - "decision"
+        - "reason_code"
+    "ResourceCreateRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "resource_kind":
+          "type": "string"
+          "pattern": "^[a-z][a-z0-9_]*$"
+          "maxLength": 64
+        "resource_scope":
+          "type": "string"
+          "enum":
+            - "tenant"
+            - "organization"
+            - "space"
+        "organization_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/OrganizationId"
+            -
+              "type": "null"
+        "space_id":
+          "anyOf":
+            -
+              "$ref": "#/components/schemas/SpaceId"
+            -
+              "type": "null"
+        "display_name":
+          "type": "string"
+      "required":
+        - "resource_kind"
+        - "resource_scope"
+        - "display_name"
+    "ResourceResolveRequest":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "resource_id":
+          "$ref": "#/components/schemas/ResourceId"
+        "scope":
+          "$ref": "#/components/schemas/ResourceScope"
+      "required":
+        - "resource_id"
+        - "scope"
+    "OrganizationList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/Organization"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "PrincipalList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/Principal"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "CredentialList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/Credential"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "OrganizationMembershipList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/OrganizationMembership"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "SpaceList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/Space"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "SpaceMembershipList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/SpaceMembership"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "SpacePolicyList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/SpacePolicy"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "RoleList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/Role"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "PermissionList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/Permission"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "PrincipalRoleAssignmentList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/PrincipalRoleAssignment"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "DelegationGrantList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/DelegationGrant"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "ResourceList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/Resource"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"
+    "AuditLogList":
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "items":
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/AuditLog"
+        "next_cursor":
+          "anyOf":
+            -
+              "type": "string"
+            -
+              "type": "null"
+      "required":
+        - "items"

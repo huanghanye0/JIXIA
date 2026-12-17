@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/system-tenant-create-response.schema.json",
+  "title": "SystemTenantCreateResponse",
+  "description": "Strict system tenant provisioning response with optional admin and personal organization.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tenant",
+    "personal_organization"
+  ],
+  "properties": {
+    "tenant": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant.schema.json"
+    },
+    "personal_organization": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/organization.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Returned only when initial_admin is supplied; otherwise null."
+    },
+    "initial_admin_principal": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/principal.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Returned only when initial_admin is supplied; otherwise null or omitted."
+    }
+  }
+}

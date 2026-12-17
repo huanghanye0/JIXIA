@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/space-policy.schema.json",
+  "title": "SpacePolicy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "tenant_id",
+    "space_id",
+    "effect",
+    "capability_id",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "https://schemas.jixia.dev/v1/space-policy-id.schema.json"
+    },
+    "tenant_id": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+    },
+    "space_id": {
+      "$ref": "https://schemas.jixia.dev/v1/space-id.schema.json"
+    },
+    "effect": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny",
+        "require_approval"
+      ]
+    },
+    "principal_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "principal_kind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "human",
+            "agent",
+            "service"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "capability_id": {
+      "$ref": "https://schemas.jixia.dev/v1/capability-id.schema.json"
+    },
+    "created_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "updated_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    }
+  }
+}

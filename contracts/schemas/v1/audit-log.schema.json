@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.jixia.dev/v1/audit-log.schema.json",
+  "title": "AuditLog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "tenant_id",
+    "occurred_at",
+    "action",
+    "resource_kind",
+    "decision",
+    "reason_code",
+    "correlation_id"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "https://schemas.jixia.dev/v1/audit-log-id.schema.json"
+    },
+    "tenant_id": {
+      "$ref": "https://schemas.jixia.dev/v1/tenant-id.schema.json"
+    },
+    "occurred_at": {
+      "$ref": "https://schemas.jixia.dev/v1/utc-timestamp.schema.json"
+    },
+    "actor_principal_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "delegated_by_principal_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/principal-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "action": {
+      "type": "string"
+    },
+    "resource_kind": {
+      "$ref": "https://schemas.jixia.dev/v1/resource-kind.schema.json"
+    },
+    "resource_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/resource-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decision": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny",
+        "require_approval"
+      ]
+    },
+    "reason_code": {
+      "$ref": "https://schemas.jixia.dev/v1/reason-code.schema.json"
+    },
+    "correlation_id": {
+      "$ref": "https://schemas.jixia.dev/v1/uuid-string.schema.json"
+    },
+    "event_id": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.jixia.dev/v1/event-id.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

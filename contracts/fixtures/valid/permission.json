@@ -1,0 +1,9 @@
+{
+  "id": "prm_01900000-0000-7000-8000-00000000010c",
+  "tenant_id": "tnt_01900000-0000-7000-8000-000000000101",
+  "capability_id": "space.content.read",
+  "risk_level": "low",
+  "description": "Read space content",
+  "created_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z"
+}
