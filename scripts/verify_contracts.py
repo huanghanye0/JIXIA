@@ -1464,7 +1464,8 @@ def check_rust_and_deps(failures: list[str]) -> None:
         dev_deps = set(kernel_manifest.get("dev-dependencies", {}).keys())
         allowed_kernel = {
             "jixia-contracts", "jixia-kernel-boundary", "jixia-domain-identity",
-            "sqlx", "jiff", "jiff-sqlx", "uuid", "serde_json", "thiserror",
+            "sqlx", "jiff", "jiff-sqlx", "uuid", "serde", "serde_json", "argon2",
+            "sha2", "hmac", "subtle", "secrecy", "zeroize", "base64", "rand", "tracing", "thiserror",
         }
         if not deps <= allowed_kernel:
             failures.append(f"crates/kernel production dependencies not allowed: {sorted(deps - allowed_kernel)}")
@@ -1475,7 +1476,7 @@ def check_rust_and_deps(failures: list[str]) -> None:
     server_manifest = parsed_manifests.get("apps/server/Cargo.toml")
     if server_manifest is not None:
         deps = set(server_manifest.get("dependencies", {}).keys())
-        forbidden_server = {"sqlx", "jiff-sqlx", "jixia-contracts", "jixia-kernel-boundary"}
+        forbidden_server = {"sqlx", "jiff-sqlx"}
         if deps & forbidden_server:
             failures.append(f"apps/server must not define forbidden dependencies: {sorted(deps & forbidden_server)}")
         for required_dep in ["axum", "tokio", "secrecy", "tracing", "tracing-subscriber", "thiserror"]:

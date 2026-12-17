@@ -4,6 +4,11 @@
 //! `PgTenantTx` typestate.
 
 pub mod audit;
+pub mod auth;
+pub mod bootstrap;
+pub mod idempotency;
+pub use auth::{AuthService, AuthenticatedSession};
+pub use bootstrap::get_system_tenant;
 pub mod error;
 pub mod migrations;
 pub mod pool;
@@ -21,4 +26,4 @@ pub use repositories::{
     insert_space, lookup_tenant_by_id, lookup_tenant_by_slug, visible_row_counts, NewSpace,
     VisibleRowCounts, CORE_TABLES, RUNTIME_TABLES,
 };
-pub use tenant_tx::{tenant_config_value, PgTenantTx};
+pub use tenant_tx::{tenant_config_value, PgSystemTenantTx, PgTenantTx};

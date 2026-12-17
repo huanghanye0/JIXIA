@@ -1,6 +1,86 @@
+use crate::MainTx;
 use crate::{DbPools, KernelError};
 use jixia_contracts::{PrincipalId, TenantId};
-use jixia_kernel_boundary::TenantContext;
+use jixia_kernel_boundary::{SystemContext, TenantContext};
+
+/// System-authorized tenant transaction without a fabricated principal.
+///
+/// ```compile_fail
+/// use jixia_kernel::PgSystemTenantTx;
+/// use jixia_kernel_boundary::SystemContext;
+/// use jixia_contracts::TenantId;
+/// use sqlx::{Transaction, Postgres};
+/// fn forge(tx: Transaction<'static, Postgres>, system: SystemContext, tenant_id: TenantId) {
+///     let _ = PgSystemTenantTx { tx, system, tenant_id };
+/// }
+/// ```
+pub struct PgSystemTenantTx<'pool> {
+    tx: sqlx::Transaction<'pool, sqlx::Postgres>,
+    system: SystemContext,
+    tenant_id: TenantId,
+}
+
+impl<'pool> PgSystemTenantTx<'pool> {
+    pub async fn begin(
+        pools: &'pool DbPools,
+        system: SystemContext,
+        tenant_id: TenantId,
+    ) -> Result<Self, KernelError> {
+        Self::bind(pools.begin_main_tx().await?, system, tenant_id).await
+    }
+    pub(crate) async fn bind(
+        main: MainTx<'pool>,
+        system: SystemContext,
+        tenant_id: TenantId,
+    ) -> Result<Self, KernelError> {
+        let mut tx = main.tx;
+        set_tenant(&mut tx, &tenant_config_value(tenant_id)).await?;
+        Ok(Self {
+            tx,
+            system,
+            tenant_id,
+        })
+    }
+    pub const fn tenant_id(&self) -> TenantId {
+        self.tenant_id
+    }
+    pub const fn system(&self) -> &SystemContext {
+        &self.system
+    }
+    pub(crate) fn executor(&mut self) -> &mut sqlx::PgConnection {
+        &mut self.tx
+    }
+    pub async fn commit(self) -> Result<(), KernelError> {
+        self.tx.commit().await?;
+        Ok(())
+    }
+    pub async fn rollback(self) -> Result<(), KernelError> {
+        self.tx.rollback().await?;
+        Ok(())
+    }
+    pub(crate) async fn into_unbound(mut self) -> Result<MainTx<'pool>, KernelError> {
+        set_tenant(&mut self.tx, "").await?;
+        Ok(MainTx { tx: self.tx })
+    }
+}
+
+async fn set_tenant(conn: &mut sqlx::PgConnection, expected: &str) -> Result<(), KernelError> {
+    sqlx::query("SELECT set_config('app.current_tenant_id', $1, true)")
+        .bind(expected)
+        .execute(&mut *conn)
+        .await?;
+    let observed: String =
+        sqlx::query_scalar("SELECT coalesce(current_setting('app.current_tenant_id', true), '')")
+            .fetch_one(conn)
+            .await?;
+    if observed != expected {
+        return Err(KernelError::TenantBindingMismatch {
+            expected: expected.to_owned(),
+            found: Some(observed),
+        });
+    }
+    Ok(())
+}
 
 /// Canonical UUIDv7 text value bound to `app.current_tenant_id`.
 pub fn tenant_config_value(tenant_id: TenantId) -> String {

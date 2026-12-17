@@ -11,6 +11,8 @@ pub mod idempotency;
 pub mod identity;
 pub mod session;
 pub mod tenant_lookup;
+pub mod validation;
+pub use validation::{normalize_email, personal_org_name, validate_name, validate_password};
 
 use std::future::Future;
 use std::pin::Pin;

@@ -1,3 +1,12 @@
+# JIXIA OS runtime environment example for the server process:
+#   JIXIA_SYSTEM_TOKEN: printable secret, at least 16 bytes,
+#     must not start with jxk_
+#   JIXIA_TOKEN_PEPPER: secret, at least 32 bytes
+#   JIXIA_SESSION_TTL_SECS: optional integer 60..=2592000 (default 86400)
+#   JIXIA_IDEMPOTENCY_TTL_SECS: optional integer 60..=604800 (default 86400)
+#   JIXIA_BOOTSTRAP_TENANT_SLUG, JIXIA_BOOTSTRAP_ADMIN_EMAIL and
+#   JIXIA_BOOTSTRAP_ADMIN_PASSWORD: optional all-or-nothing environment
+#     bootstrap
 services:
   postgres:
     image: postgres:19-alpine3.25

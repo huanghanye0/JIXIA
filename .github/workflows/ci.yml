@@ -182,7 +182,29 @@ jobs:
       - name: Run PostgreSQL 19 runtime integration tests
         env:
           JIXIA_APP_PASSWORD: wave0_app_password
+          JIXIA_SYSTEM_TOKEN: jixia_sys_test_token_0123456789abcdef
+          JIXIA_TOKEN_PEPPER: jixia_pepper_test_secret_0123456789abcdef0123456789
           MIGRATOR_DATABASE_URL: postgres://postgres:postgres@localhost:5432/jixia_wave0_verify
           DATABASE_URL: postgres://jixia_app:wave0_app_password@localhost:5432/jixia_wave0_verify
           BASELINE_DATABASE_URL: postgres://postgres:postgres@localhost:5433/jixia_baseline
         run: cargo test -p jixia-kernel -p jixia-server -- --nocapture
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Live Contract Differential against PostgreSQL 19
+        env:
+          JIXIA_APP_PASSWORD: wave0_app_password
+          JIXIA_SYSTEM_TOKEN: jixia_sys_test_token_0123456789abcdef
+          JIXIA_TOKEN_PEPPER: jixia_pepper_test_secret_0123456789abcdef0123456789
+          MIGRATOR_DATABASE_URL: postgres://postgres:postgres@localhost:5432/jixia_wave0_verify
+          DATABASE_URL: postgres://jixia_app:wave0_app_password@localhost:5432/jixia_wave0_verify
+        run: |
+          pnpm --filter @jixia/api-client run gen
+          git diff --exit-code packages/api-client/src/generated
+          pnpm --filter @jixia/api-client run typecheck
+          pnpm --filter @jixia/api-client run test:live-differential

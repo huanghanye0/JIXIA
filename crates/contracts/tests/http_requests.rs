@@ -1,0 +1,126 @@
+use jixia_contracts::{
+    ErrorCode, ErrorDetail, InitialAdmin, LoginRequest, Problem, RegisterRequest,
+    SystemBootstrapAdminRequest, SystemTenantCreateRequest,
+};
+use serde_json::json;
+
+#[test]
+fn requests_reject_unknown_fields_and_explicit_null_admin() {
+    let identity =
+        json!({"email":"admin@example.com", "password":"secret-password", "display_name":"Admin"});
+    let mut login =
+        json!({"tenant_slug":"demo", "email":"admin@example.com", "password":"secret-password"});
+    login["extra"] = json!(true);
+    assert!(serde_json::from_value::<LoginRequest>(login).is_err());
+    let mut register = identity.clone();
+    register["tenant_slug"] = json!("demo");
+    register["extra"] = json!(true);
+    assert!(serde_json::from_value::<RegisterRequest>(register).is_err());
+    let mut admin = identity;
+    admin["extra"] = json!(true);
+    assert!(serde_json::from_value::<InitialAdmin>(admin.clone()).is_err());
+    assert!(serde_json::from_value::<SystemBootstrapAdminRequest>(admin).is_err());
+    assert!(serde_json::from_value::<SystemTenantCreateRequest>(
+        json!({"slug":"demo","name":"Demo","initial_admin":null})
+    )
+    .is_err());
+    assert!(serde_json::from_value::<SystemTenantCreateRequest>(
+        json!({"slug":"demo","name":"Demo","extra":true})
+    )
+    .is_err());
+    let omitted =
+        serde_json::from_value::<SystemTenantCreateRequest>(json!({"slug":"demo","name":"Demo"}))
+            .expect("omitted initial_admin must deserialize");
+    assert!(omitted.initial_admin.is_none());
+    let provided = serde_json::from_value::<SystemTenantCreateRequest>(
+        json!({"slug":"demo","name":"Demo","initial_admin":{"email":"admin@example.com","display_name":"Admin","password":"secret-password"}}),
+    )
+    .expect("valid initial_admin");
+    assert!(provided.initial_admin.is_some());
+}
+
+#[test]
+fn request_debug_output_redacts_passwords_and_problem_codes_are_frozen() {
+    let login = LoginRequest {
+        tenant_slug: jixia_contracts::Slug::parse("demo").expect("slug"),
+        email: "admin@example.com".to_owned(),
+        password: "login-secret-canary".to_owned(),
+    };
+    let register = RegisterRequest {
+        tenant_slug: jixia_contracts::Slug::parse("demo").expect("slug"),
+        email: "admin@example.com".to_owned(),
+        password: "register-secret-canary".to_owned(),
+        display_name: "Admin".to_owned(),
+    };
+    let admin = InitialAdmin {
+        email: "admin@example.com".to_owned(),
+        display_name: "Admin".to_owned(),
+        password: "initial-secret-canary".to_owned(),
+    };
+    let bootstrap = SystemBootstrapAdminRequest {
+        email: "admin@example.com".to_owned(),
+        display_name: "Admin".to_owned(),
+        password: "bootstrap-secret-canary".to_owned(),
+    };
+    for (debug, canary) in [
+        (format!("{login:?}"), "login-secret-canary"),
+        (format!("{register:?}"), "register-secret-canary"),
+        (format!("{admin:?}"), "initial-secret-canary"),
+        (format!("{bootstrap:?}"), "bootstrap-secret-canary"),
+    ] {
+        assert!(!debug.contains(canary));
+        assert!(debug.contains("[REDACTED]"));
+    }
+    let codes = [
+        (ErrorCode::Unauthenticated, "UNAUTHENTICATED"),
+        (ErrorCode::Forbidden, "FORBIDDEN"),
+        (ErrorCode::NotFound, "NOT_FOUND"),
+        (ErrorCode::ValidationFailed, "VALIDATION_FAILED"),
+        (ErrorCode::Conflict, "CONFLICT"),
+        (
+            ErrorCode::IdempotencyKeyConflict,
+            "IDEMPOTENCY_KEY_CONFLICT",
+        ),
+        (
+            ErrorCode::InvalidStateTransition,
+            "INVALID_STATE_TRANSITION",
+        ),
+        (ErrorCode::RateLimited, "RATE_LIMITED"),
+        (ErrorCode::PreconditionFailed, "PRECONDITION_FAILED"),
+        (ErrorCode::InternalError, "INTERNAL_ERROR"),
+    ];
+    for (code, expected) in codes {
+        let problem = Problem {
+            problem_type: "about:blank".to_owned(),
+            title: "Title".to_owned(),
+            status: 400,
+            code,
+            detail: Some("detail".to_owned()),
+            instance: None,
+            trace_id: None,
+            errors: Some(vec![ErrorDetail {
+                field: "email".to_owned(),
+                message: "invalid".to_owned(),
+                code: Some(code),
+            }]),
+        };
+        let serialized = serde_json::to_value(&problem).expect("problem serialization");
+        assert_eq!(serialized["code"], expected);
+        assert!(serialized.get("instance").is_none());
+        let parsed: Problem = serde_json::from_value(serialized).expect("problem roundtrip");
+        assert_eq!(parsed.code, code);
+    }
+    let mut raw_problem = serde_json::to_value(Problem {
+        problem_type: "about:blank".to_owned(),
+        title: "Title".to_owned(),
+        status: 400,
+        code: ErrorCode::ValidationFailed,
+        detail: None,
+        instance: None,
+        trace_id: None,
+        errors: None,
+    })
+    .expect("problem serialization");
+    raw_problem["unknown"] = json!(true);
+    assert!(serde_json::from_value::<Problem>(raw_problem).is_err());
+}

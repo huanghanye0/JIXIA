@@ -4,7 +4,14 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum KernelError {
-    #[error("database error: {0}")]
+    #[error("cryptographic operation failed")]
+    Crypto,
+    #[error("request rejected: {detail}")]
+    Request {
+        code: jixia_contracts::ErrorCode,
+        detail: &'static str,
+    },
+    #[error("database operation failed")]
     Database(#[from] sqlx::Error),
     #[error("migration error: {0}")]
     Migration(#[from] sqlx::migrate::MigrateError),

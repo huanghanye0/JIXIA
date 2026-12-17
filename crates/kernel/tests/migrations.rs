@@ -297,6 +297,7 @@ fn migration_baseline_catalog_zero_drift() {
 }
 
 async fn run_baseline_differential(baseline_url: &str, migrator_url: &str) -> TestResult {
+    run_migrations(migrator_url).await?;
     let mut baseline = PgConnection::connect(baseline_url).await?;
     let preexisting_core: i64 =
         sqlx::query_scalar("SELECT count(*) FROM pg_namespace WHERE nspname = 'core'")
@@ -305,17 +306,28 @@ async fn run_baseline_differential(baseline_url: &str, migrator_url: &str) -> Te
     if preexisting_core != 0 {
         return Err("baseline database must be fresh; core schema already exists".into());
     }
-    let baseline_sql = std::fs::read_to_string(concat!(
+    let raw_baseline_sql = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../contracts/database/v1/core-schema.sql"
     ))?;
+    let create_role =
+        "CREATE ROLE jixia_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN;";
+    if raw_baseline_sql.matches(create_role).count() != 1 {
+        return Err("frozen baseline DDL must contain exactly one canonical CREATE ROLE jixia_app statement".into());
+    }
+    let baseline_sql = match role_attributes(&mut baseline).await? {
+        Some(attributes) => {
+            assert_jixia_app_attributes(attributes)?;
+            raw_baseline_sql.replace(create_role, "")
+        }
+        None => raw_baseline_sql,
+    };
     sqlx::raw_sql(AssertSqlSafe(baseline_sql))
         .execute(&mut baseline)
         .await?;
     let baseline_snapshot = catalog_snapshot(&mut baseline).await?;
     baseline.close().await?;
 
-    run_migrations(migrator_url).await?;
     let mut migrated = PgConnection::connect(migrator_url).await?;
     let migrated_snapshot = catalog_snapshot(&mut migrated).await?;
     migrated.close().await?;
@@ -339,6 +351,43 @@ async fn run_baseline_differential(baseline_url: &str, migrator_url: &str) -> Te
         baseline_snapshot.len()
     );
     Ok(())
+}
+
+type RoleAttributes = (String, bool, bool, bool, bool, bool, bool, bool, i32);
+
+fn assert_jixia_app_attributes(attributes: RoleAttributes) -> Result<(), Box<dyn Error>> {
+    let (
+        name,
+        superuser,
+        inherit,
+        create_role,
+        create_db,
+        login,
+        replication,
+        bypass_rls,
+        connection_limit,
+    ) = attributes;
+    if name != "jixia_app"
+        || superuser
+        || !inherit
+        || create_role
+        || create_db
+        || !login
+        || replication
+        || bypass_rls
+        || connection_limit != -1
+    {
+        return Err(format!("existing role {name} does not match the least-privilege baseline attributes: superuser={superuser} inherit={inherit} create_role={create_role} create_db={create_db} login={login} replication={replication} bypass_rls={bypass_rls} connection_limit={connection_limit}").into());
+    }
+    Ok(())
+}
+
+async fn role_attributes(
+    connection: &mut PgConnection,
+) -> Result<Option<RoleAttributes>, sqlx::Error> {
+    sqlx::query_as("SELECT rolname::text, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit FROM pg_roles WHERE rolname='jixia_app'")
+        .fetch_optional(connection)
+        .await
 }
 
 async fn catalog_snapshot(connection: &mut PgConnection) -> Result<Vec<String>, sqlx::Error> {

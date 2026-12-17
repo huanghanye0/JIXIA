@@ -1,4 +1,6 @@
-use jixia_server::{init_tracing, serve, AppConfig, ServerError};
+use jixia_server::{
+    bootstrap_env::run_env_bootstrap, init_tracing, serve, AppConfig, AppState, ServerError,
+};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -13,10 +15,13 @@ async fn main() -> Result<(), ServerError> {
         jixia_kernel::DbPools::connect(config.main_database_url(), config.audit_database_url())
             .await?,
     );
+    let auth = config.auth_service().await?;
+    run_env_bootstrap(&pools, &auth, config.bootstrap_config()).await?;
+    let state = AppState::new(Arc::clone(&pools), auth);
     let listener = TcpListener::bind(config.bind_addr()).await?;
     let local_addr = listener.local_addr()?;
     tracing::info!(address = %local_addr, "jixia server listening");
-    serve(listener, Arc::clone(&pools)).await?;
+    serve(listener, state).await?;
     pools.close().await;
     Ok(())
 }

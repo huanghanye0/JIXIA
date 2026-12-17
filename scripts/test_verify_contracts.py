@@ -167,9 +167,29 @@ def check_negative_case(
         print(f"NEGATIVE_GUARDRAIL_REJECTED case={name} rc={result.returncode}")
 
 
+def check_dependency_boundaries(failures: list[str]) -> None:
+    cases = [
+        ("server_sqlx", Path("apps/server/Cargo.toml"), "sqlx", "apps/server must not define forbidden dependencies"),
+        ("server_jiff_sqlx", Path("apps/server/Cargo.toml"), "jiff-sqlx", "apps/server must not define forbidden dependencies"),
+        ("kernel_tokio", Path("crates/kernel/Cargo.toml"), "tokio", "crates/kernel production dependencies not allowed"),
+    ]
+    for name, path, dependency, expected in cases:
+        with tempfile.TemporaryDirectory(prefix=f"jixia-deps-{name}-") as temp:
+            snapshot = copy_snapshot(Path(temp))
+            manifest = snapshot / path
+            original = manifest.read_text(encoding="utf-8")
+            manifest.write_text(original.replace("[dependencies]\n", f"[dependencies]\n{dependency}.workspace = true\n", 1), encoding="utf-8")
+            result = run_guardrails(snapshot)
+            if result.returncode == 0 or expected not in result.stdout or "Traceback" in result.stderr:
+                failures.append(f"{name}: dependency boundary was not rejected correctly")
+            else:
+                print(f"NEGATIVE_DEPENDENCY_REJECTED case={name} rc={result.returncode}")
+
+
 def main() -> int:
     failures: list[str] = []
     check_baseline(failures)
+    check_dependency_boundaries(failures)
     for name, mutate in CASES:
         check_negative_case(name, mutate, failures)
     if failures:
