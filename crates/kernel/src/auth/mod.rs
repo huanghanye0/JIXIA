@@ -2,14 +2,15 @@ pub mod password;
 pub(crate) mod storage;
 pub mod token;
 
-use crate::idempotency::{persist, replay, IdempotencyRequest};
+use crate::idempotency::{persist, replay, request_digest, IdempotencyRequest};
 use crate::{lookup_tenant_by_slug, DbPools, KernelError};
 use jixia_contracts::{
     AuthSessionResponse, ErrorCode, LoginRequest, OrganizationId, Principal, PrincipalId,
     RegisterRequest, TenantStatus, UuidString,
 };
 use jixia_domain_identity::{
-    normalize_email, validate_name, validate_password, IdempotencyScope, SessionToken,
+    normalize_email, validate_name, validate_password, IdempotencyKey, IdempotencyScope,
+    SessionToken,
 };
 use jixia_kernel_boundary::{
     AuditChannel, AuditRecord, SystemContext, SystemPurpose, TenantContext,
@@ -253,8 +254,18 @@ impl AuthService {
         &self,
         pools: &DbPools,
         session: AuthenticatedSession,
-        idempotency: Option<IdempotencyRequest>,
+        idempotency_key: Option<IdempotencyKey>,
     ) -> Result<(), KernelError> {
+        let idempotency = idempotency_key
+            .map(|key| {
+                let identity = serde_json::to_vec(&(session.session_id, session.principal.id))
+                    .map_err(|_| KernelError::Crypto)?;
+                Ok::<_, KernelError>(IdempotencyRequest {
+                    key,
+                    digest: request_digest(&identity),
+                })
+            })
+            .transpose()?;
         let tenant_id = session.context.tenant_id();
         let mut tx = pools.begin_tenant_tx(session.context).await?;
         let scope = IdempotencyScope::Tenant(tenant_id);

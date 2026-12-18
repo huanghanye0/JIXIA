@@ -1,4 +1,4 @@
-use jixia_contracts::TenantId;
+use jixia_contracts::{OrganizationId, PrincipalId, TenantId};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, Connection};
 use std::error::Error;
@@ -60,6 +60,49 @@ async fn run(
                     .execute(&mut *connection)
                     .await?;
             require_one(result.rows_affected(), "tenant")?;
+        }
+        ["set-organization-status", organization, status] => {
+            let organization_id = OrganizationId::parse(organization)?;
+            if !matches!(*status, "active" | "suspended" | "archived") {
+                return Err("invalid organization status".into());
+            }
+            let stored: String = sqlx::query_scalar(
+                "UPDATE core.organizations SET status=$1, updated_at=now() WHERE id=$2 RETURNING status",
+            )
+            .bind(status)
+            .bind(organization_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if stored != *status {
+                return Err("organization status was not persisted".into());
+            }
+        }
+        ["verify-logout", tenant, principal, active, revoked, audits] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let principal_id = PrincipalId::parse(principal)?;
+            let counts: (i64, i64) = sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE status='active' AND revoked_at IS NULL), count(*) FILTER (WHERE status='revoked' AND revoked_at IS NOT NULL) FROM runtime.auth_sessions WHERE tenant_id=$1 AND principal_id=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            let audit_count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.audit_logs WHERE tenant_id=$1 AND actor_principal_id=$2 AND action='auth.logout' AND reason_code='auth.logout_succeeded' AND decision='allow'",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if counts != (active.parse()?, revoked.parse()?)
+                || audit_count != audits.parse::<i64>()?
+            {
+                return Err(format!(
+                    "logout database evidence differs: active={}, revoked={}, audits={audit_count}",
+                    counts.0, counts.1
+                )
+                .into());
+            }
         }
         ["expire-credential", tenant, email] => {
             let tenant_id = TenantId::parse(tenant)?;

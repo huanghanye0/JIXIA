@@ -75,7 +75,12 @@ pub(crate) async fn fetch_organization(
         ))?),
         slug: Slug::parse(&row.try_get::<String, _>("slug")?)?,
         name: row.try_get("name")?,
-        status: OrganizationStatus::Active,
+        status: match row.try_get::<String, _>("status")?.as_str() {
+            "active" => OrganizationStatus::Active,
+            "suspended" => OrganizationStatus::Suspended,
+            "archived" => OrganizationStatus::Archived,
+            _ => return Err(KernelError::Crypto),
+        },
         created_at: UtcTimestamp::from_jiff(
             row.try_get::<SqlTimestamp, _>("created_at")?.to_jiff(),
         ),

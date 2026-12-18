@@ -1,12 +1,12 @@
 use crate::{
-    extract::{idempotency, StrictJson},
+    extract::{idempotency, idempotency_key, StrictJson},
     problem::HttpError,
     server::AppState,
 };
 use axum::{extract::State, Extension, Json};
 use http::{HeaderMap, StatusCode};
 use jixia_contracts::{AuthSessionResponse, LoginRequest, Principal, RegisterRequest};
-use jixia_kernel::{idempotency::request_digest, AuthenticatedSession};
+use jixia_kernel::AuthenticatedSession;
 
 pub async fn login(
     State(state): State<AppState>,
@@ -38,7 +38,7 @@ pub async fn logout(
     Extension(session): Extension<AuthenticatedSession>,
     headers: HeaderMap,
 ) -> Result<StatusCode, HttpError> {
-    let key = idempotency(&headers, request_digest(&[]))?;
+    let key = idempotency_key(&headers)?;
     state.auth.logout(&state.pools, session, key).await?;
     Ok(StatusCode::NO_CONTENT)
 }

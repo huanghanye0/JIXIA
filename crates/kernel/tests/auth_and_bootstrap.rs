@@ -159,10 +159,7 @@ async fn login_logout_and_failures(migrator_url: &str, app_url: &str) -> TestRes
         auth.logout(
             &pools,
             authenticated.clone(),
-            Some(IdempotencyRequest {
-                key: IdempotencyKey::parse("logout-idempotency-key")?,
-                digest: request_digest(&[]),
-            }),
+            Some(IdempotencyKey::parse("logout-idempotency-key")?),
         )
         .await?;
     }

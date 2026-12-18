@@ -1103,3 +1103,382 @@ async fn run_bootstrap_concurrency(addr: SocketAddr) -> TestResult {
     fixture(&["verify-idempotency-safe"])?;
     Ok(())
 }
+
+async fn regression_server<F, Fut>(test: F) -> TestResult
+where
+    F: FnOnce(SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = TestResult>,
+{
+    if !configured() {
+        return Ok(());
+    }
+    let server = start_server().await?;
+    let outcome = test(server.addr).await;
+    server.stop().await;
+    outcome
+}
+
+async fn regression_account(
+    addr: SocketAddr,
+) -> TestResult2<(String, String, AuthSessionResponse)> {
+    let slug = unique("regression");
+    let admin_email = email("regression");
+    let created = create_tenant(
+        addr,
+        &slug,
+        "Regression Tenant",
+        Some((&admin_email, "Admin")),
+        None,
+    )
+    .await?;
+    assert_eq!(created.status, 201);
+    let response = login(addr, &slug, &admin_email, ADMIN_PASSWORD, &[]).await?;
+    assert_eq!(response.status, 200);
+    Ok((slug, admin_email, serde_json::from_slice(&response.body)?))
+}
+
+async fn logout_request(addr: SocketAddr, token: &str, key: &str) -> TestResult2<HttpResponse> {
+    request_json(
+        addr,
+        "POST",
+        "/api/v1/auth/logout",
+        &[
+            ("Authorization", &tenant_auth(token)),
+            ("Idempotency-Key", key),
+        ],
+        None,
+    )
+    .await
+}
+
+async fn assert_me_status(addr: SocketAddr, token: &str, status: u16) -> TestResult {
+    let response = request_json(
+        addr,
+        "GET",
+        "/api/v1/auth/me",
+        &[("Authorization", &tenant_auth(token))],
+        None,
+    )
+    .await?;
+    if status == 401 {
+        response.assert_problem(status, ErrorCode::Unauthenticated);
+    } else {
+        assert_eq!(response.status, status);
+    }
+    Ok(())
+}
+
+fn verify_logout(
+    session: &AuthSessionResponse,
+    active: &str,
+    revoked: &str,
+    audits: &str,
+) -> TestResult {
+    fixture(&[
+        "verify-logout",
+        &session.principal.tenant_id.to_external(),
+        &session.principal.id.to_external(),
+        active,
+        revoked,
+        audits,
+    ])
+}
+
+async fn logout_identity_regression(addr: SocketAddr, cross_principal: bool) -> TestResult {
+    let (slug, admin_email, first) = regression_account(addr).await?;
+    let second_response = if cross_principal {
+        fixture(&["enable-registration", &slug])?;
+        register(
+            addr,
+            &slug,
+            &email("second-principal"),
+            "Second Principal",
+            &[],
+        )
+        .await?
+    } else {
+        login(addr, &slug, &admin_email, ADMIN_PASSWORD, &[]).await?
+    };
+    assert_eq!(
+        second_response.status,
+        if cross_principal { 201 } else { 200 }
+    );
+    let second: AuthSessionResponse = serde_json::from_slice(&second_response.body)?;
+    assert_ne!(first.access_token, second.access_token);
+    assert_eq!(first.principal.id == second.principal.id, !cross_principal);
+    let key = ascii_key("logout-shared");
+    assert_eq!(
+        logout_request(addr, &first.access_token, &key)
+            .await?
+            .status,
+        204
+    );
+    let conflict = logout_request(addr, &second.access_token, &key).await?;
+    conflict.assert_problem(409, ErrorCode::IdempotencyKeyConflict);
+    assert_me_status(addr, &first.access_token, 401).await?;
+    assert_me_status(addr, &second.access_token, 200).await?;
+    verify_logout(&first, if cross_principal { "0" } else { "1" }, "1", "1")?;
+    if cross_principal {
+        verify_logout(&second, "1", "0", "0")?;
+    }
+    assert_eq!(
+        logout_request(addr, &second.access_token, &ascii_key("logout-second"))
+            .await?
+            .status,
+        204
+    );
+    assert_me_status(addr, &second.access_token, 401).await?;
+    verify_logout(
+        &second,
+        "0",
+        if cross_principal { "1" } else { "2" },
+        if cross_principal { "1" } else { "2" },
+    )?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_logout_same_user_different_sessions_conflicts() -> TestResult {
+    regression_server(|addr| logout_identity_regression(addr, false)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_logout_same_tenant_different_principals_conflicts() -> TestResult {
+    regression_server(|addr| logout_identity_regression(addr, true)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_logout_single_session_revokes_and_audits() -> TestResult {
+    regression_server(|addr| async move {
+        let (_, _, session) = regression_account(addr).await?;
+        let response =
+            logout_request(addr, &session.access_token, &ascii_key("logout-single")).await?;
+        assert_eq!(response.status, 204);
+        assert!(response.body.is_empty());
+        assert_me_status(addr, &session.access_token, 401).await?;
+        verify_logout(&session, "0", "1", "1")?;
+        Ok(())
+    })
+    .await
+}
+
+async fn concurrent_logouts(
+    addr: SocketAddr,
+    tokens: Vec<String>,
+    key: String,
+) -> TestResult2<Vec<HttpResponse>> {
+    let barrier = std::sync::Arc::new(Barrier::new(tokens.len()));
+    let handles: Vec<_> = tokens
+        .into_iter()
+        .map(|token| {
+            let barrier = std::sync::Arc::clone(&barrier);
+            let key = key.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                send(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/logout",
+                    &[
+                        ("Authorization", &tenant_auth(&token)),
+                        ("Idempotency-Key", &key),
+                    ],
+                    None,
+                )
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .map(|handle| {
+            handle
+                .join()
+                .map_err(|_| "logout request thread panicked")?
+                .map_err(Into::into)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_logout_concurrent_different_sessions_conflicts() -> TestResult {
+    regression_server(|addr| async move {
+        let (slug, admin_email, first) = regression_account(addr).await?;
+        let second_response = login(addr, &slug, &admin_email, ADMIN_PASSWORD, &[]).await?;
+        assert_eq!(second_response.status, 200);
+        let second: AuthSessionResponse = serde_json::from_slice(&second_response.body)?;
+        let tokens = vec![first.access_token.clone(), second.access_token.clone()];
+        let responses = concurrent_logouts(addr, tokens.clone(), ascii_key("logout-race")).await?;
+        assert_eq!(
+            responses
+                .iter()
+                .filter(|response| response.status == 204)
+                .count(),
+            1
+        );
+        assert_eq!(
+            responses
+                .iter()
+                .filter(|response| response.status == 409)
+                .count(),
+            1
+        );
+        for (token, response) in tokens.iter().zip(&responses) {
+            if response.status == 409 {
+                response.assert_problem(409, ErrorCode::IdempotencyKeyConflict);
+                assert_me_status(addr, token, 200).await?;
+            } else {
+                assert!(response.body.is_empty());
+                assert_me_status(addr, token, 401).await?;
+            }
+        }
+        verify_logout(&first, "1", "1", "1")?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_logout_concurrent_same_session_audits_once() -> TestResult {
+    regression_server(|addr| async move {
+        let (_, _, session) = regression_account(addr).await?;
+        let responses = concurrent_logouts(
+            addr,
+            vec![session.access_token.clone(); 8],
+            ascii_key("logout-same-race"),
+        )
+        .await?;
+        assert!(responses.iter().any(|response| response.status == 204));
+        for response in responses {
+            match response.status {
+                204 => assert!(response.body.is_empty()),
+                401 => {
+                    response.assert_problem(401, ErrorCode::Unauthenticated);
+                }
+                status => {
+                    return Err(format!("unexpected concurrent logout status {status}").into())
+                }
+            }
+        }
+        assert_me_status(addr, &session.access_token, 401).await?;
+        verify_logout(&session, "0", "1", "1")?;
+        Ok(())
+    })
+    .await
+}
+
+async fn register_status_regression(addr: SocketAddr, status: &str) -> TestResult {
+    let (slug, _, _) = regression_account(addr).await?;
+    fixture(&["enable-registration", &slug])?;
+    let member_email = email("organization-status");
+    let key = ascii_key("register-status");
+    let headers = [("Idempotency-Key", key.as_str())];
+    let response = register(addr, &slug, &member_email, "Member", &headers).await?;
+    assert_eq!(response.status, 201);
+    let initial: AuthSessionResponse = serde_json::from_slice(&response.body)?;
+    let organization = initial
+        .personal_organization
+        .as_ref()
+        .ok_or("missing personal organization")?;
+    fixture(&[
+        "set-organization-status",
+        &organization.id.to_external(),
+        status,
+    ])?;
+    let replay = register(addr, &slug, &member_email, "Member", &headers).await?;
+    assert_eq!(replay.status, 201);
+    assert_eq!(replay.json()["personal_organization"]["status"], status);
+    let replayed: AuthSessionResponse = serde_json::from_slice(&replay.body)?;
+    assert_eq!(
+        replayed.personal_organization.as_ref().map(|org| org.id),
+        Some(organization.id)
+    );
+    assert_eq!(replayed.principal.id, initial.principal.id);
+    assert_ne!(replayed.access_token, initial.access_token);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_register_replay_preserves_suspended_organization() -> TestResult {
+    regression_server(|addr| register_status_regression(addr, "suspended")).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_register_replay_preserves_archived_organization() -> TestResult {
+    regression_server(|addr| register_status_regression(addr, "archived")).await
+}
+
+async fn media_type_regression(addr: SocketAddr, media_types: &[&str]) -> TestResult {
+    let (slug, admin_email, _) = regression_account(addr).await?;
+    for content_type in media_types {
+        let response = login(
+            addr,
+            &slug,
+            &admin_email,
+            ADMIN_PASSWORD,
+            &[("Content-Type", content_type)],
+        )
+        .await?;
+        assert_eq!(response.status, 200, "valid media type {content_type}");
+        let session: AuthSessionResponse = serde_json::from_slice(&response.body)?;
+        assert_me_status(addr, &session.access_token, 200).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_json_media_type_mixed_case() -> TestResult {
+    regression_server(|addr| media_type_regression(addr, &["Application/JSON", "APPLICATION/JSON"]))
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_json_media_type_parameter_whitespace() -> TestResult {
+    regression_server(|addr| {
+        media_type_regression(
+            addr,
+            &[
+                "application/json ; charset=utf-8",
+                "application/json\t; charset=utf-8",
+            ],
+        )
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_json_media_type_valid_suffix() -> TestResult {
+    regression_server(|addr| {
+        media_type_regression(
+            addr,
+            &[
+                "application/vnd.jixia+json",
+                "Application/Vnd.Jixia+JSON ; charset=utf-8",
+            ],
+        )
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regression_json_media_type_invalid_tokens_and_bodies_rejected() -> TestResult {
+    regression_server(|addr| async move {
+        let (slug, admin_email, _) = regression_account(addr).await?;
+        for content_type in ["text/json", "application/+json", "application/bad type+json", "application/bad/type+json", "application/bad@type+json", "application/jsonx", "application/", "application/json, application/json"] {
+            let response = login(addr, &slug, &admin_email, ADMIN_PASSWORD, &[("Content-Type", content_type)]).await?;
+            response.assert_problem(400, ErrorCode::ValidationFailed);
+        }
+        for content_type in ["Application/JSON", "application/json ; charset=utf-8", "application/vnd.jixia+json"] {
+            let malformed = send_async(addr, "POST", "/api/v1/auth/login", vec![("Content-Type".to_owned(), content_type.to_owned())], Some(b"{not-json".to_vec())).await?;
+            malformed.assert_problem(400, ErrorCode::ValidationFailed);
+            let unknown = request_json(addr, "POST", "/api/v1/auth/login", &[("Content-Type", content_type)], Some(&json!({"tenant_slug": slug, "email": admin_email, "password": ADMIN_PASSWORD, "unknown": true}))).await?;
+            unknown.assert_problem(400, ErrorCode::ValidationFailed);
+            let overlong = login(addr, &slug, &admin_email, &"p".repeat(1025), &[("Content-Type", content_type)]).await?;
+            overlong.assert_problem(400, ErrorCode::ValidationFailed);
+            let null_admin = request_json(addr, "POST", "/api/v1/system/tenants", &[("Authorization", &system_auth()), ("Content-Type", content_type)], Some(&json!({"slug": unique("null-admin"), "name": "Null Admin", "initial_admin": null}))).await?;
+            null_admin.assert_problem(400, ErrorCode::ValidationFailed);
+            let invalid_credentials = login(addr, &slug, &admin_email, "invalid-password", &[("Content-Type", content_type)]).await?;
+            invalid_credentials.assert_problem(401, ErrorCode::Unauthenticated);
+        }
+        Ok(())
+    }).await
+}
