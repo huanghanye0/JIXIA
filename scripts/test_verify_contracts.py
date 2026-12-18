@@ -186,10 +186,53 @@ def check_dependency_boundaries(failures: list[str]) -> None:
                 print(f"NEGATIVE_DEPENDENCY_REJECTED case={name} rc={result.returncode}")
 
 
+def check_domain_space_boundaries(failures: list[str]) -> None:
+    cases = [
+        (
+            "domain_space_sqlx",
+            "sqlx.workspace = true\n",
+            "crates/domain-space production dependencies must be exactly",
+        ),
+        (
+            "domain_space_domain_identity",
+            'jixia-domain-identity = { path = "../domain-identity" }\n',
+            "crates/domain-space production dependencies must be exactly",
+        ),
+        (
+            "domain_space_remove_thiserror",
+            None,
+            "crates/domain-space production dependencies must be exactly",
+        ),
+    ]
+    for name, addition, expected in cases:
+        with tempfile.TemporaryDirectory(prefix=f"jixia-domain-space-{name}-") as temp:
+            snapshot = copy_snapshot(Path(temp))
+            manifest = snapshot / "crates/domain-space/Cargo.toml"
+            original = manifest.read_text(encoding="utf-8")
+            if addition is None:
+                mutated = original.replace("thiserror.workspace = true\n", "", 1)
+                if mutated == original:
+                    failures.append(f"{name}: mutation setup failed to remove thiserror")
+                    continue
+            else:
+                marker = "[dependencies]\n"
+                if marker not in original:
+                    failures.append(f"{name}: missing dependencies table")
+                    continue
+                mutated = original.replace(marker, marker + addition, 1)
+            manifest.write_text(mutated, encoding="utf-8")
+            result = run_guardrails(snapshot)
+            if result.returncode == 0 or expected not in result.stdout or "Traceback" in result.stderr:
+                failures.append(f"{name}: domain-space dependency boundary was not rejected correctly")
+            else:
+                print(f"NEGATIVE_DOMAIN_SPACE_REJECTED case={name} rc={result.returncode}")
+
+
 def main() -> int:
     failures: list[str] = []
     check_baseline(failures)
     check_dependency_boundaries(failures)
+    check_domain_space_boundaries(failures)
     for name, mutate in CASES:
         check_negative_case(name, mutate, failures)
     if failures:

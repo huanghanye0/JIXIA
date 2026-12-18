@@ -2,15 +2,17 @@ pub mod password;
 pub(crate) mod storage;
 pub mod token;
 
-use crate::idempotency::{persist, replay, request_digest, IdempotencyRequest};
+use crate::idempotency::{
+    canonical_request_digest, persist, replay, IdempotencyRequest, StoredResponse,
+};
 use crate::{lookup_tenant_by_slug, DbPools, KernelError};
 use jixia_contracts::{
     AuthSessionResponse, ErrorCode, LoginRequest, OrganizationId, Principal, PrincipalId,
     RegisterRequest, TenantStatus, UuidString,
 };
 use jixia_domain_identity::{
-    normalize_email, validate_name, validate_password, IdempotencyKey, IdempotencyScope,
-    SessionToken,
+    normalize_email, parse_principal_kind, validate_name, validate_password, IdempotencyKey,
+    IdempotencyMethod, IdempotencyScope, SessionToken,
 };
 use jixia_kernel_boundary::{
     AuditChannel, AuditRecord, SystemContext, SystemPurpose, TenantContext,
@@ -63,6 +65,10 @@ impl AuthService {
     ) -> Result<String, KernelError> {
         let passwords = Arc::clone(&self.passwords);
         sqlx::__rt::spawn_blocking(move || passwords.hash(&password)).await
+    }
+
+    pub async fn hash_secret(&self, secret: SecretString) -> Result<String, KernelError> {
+        self.hash_password(secret).await
     }
 
     async fn verify_password(&self, password: SecretString, stored: Option<String>) -> bool {
@@ -156,6 +162,7 @@ impl AuthService {
         if let Some(body) = replay(
             tx.executor(),
             &scope,
+            IdempotencyMethod::Post,
             "/api/v1/auth/register",
             idempotency.as_ref(),
         )
@@ -210,11 +217,14 @@ impl AuthService {
         persist(
             tx.executor(),
             &scope,
+            IdempotencyMethod::Post,
             "/api/v1/auth/register",
             idempotency.as_ref(),
-            201,
-            json!({"principal_id":principal.id,"personal_organization_id":organization.id}),
-            self.idempotency_ttl,
+            StoredResponse {
+                status: 201,
+                body: json!({"principal_id":principal.id,"personal_organization_id":organization.id}),
+                ttl: self.idempotency_ttl,
+            },
         )
         .await?;
         tx.commit().await?;
@@ -234,12 +244,13 @@ impl AuthService {
                 token.tenant_id(),
             )
             .await?;
-        let row: Option<(String, String)> = sqlx::query_as("SELECT s.id::text,s.principal_id::text FROM runtime.auth_sessions s JOIN core.principals p ON p.tenant_id=s.tenant_id AND p.id=s.principal_id JOIN core.tenants t ON t.id=s.tenant_id WHERE s.token_hash=$1 AND s.status='active' AND s.revoked_at IS NULL AND s.expires_at>now() AND p.status='active' AND t.status='active'")
+        let row: Option<(String, String, String)> = sqlx::query_as("SELECT s.id::text,s.principal_id::text,p.kind FROM runtime.auth_sessions s JOIN core.principals p ON p.tenant_id=s.tenant_id AND p.id=s.principal_id JOIN core.tenants t ON t.id=s.tenant_id WHERE s.token_hash=$1 AND s.status='active' AND s.revoked_at IS NULL AND s.expires_at>now() AND p.status='active' AND t.status='active'")
             .bind(digest.as_bytes().as_slice()).fetch_optional(tx.executor()).await?;
-        let (session_id, principal_id) = row.ok_or_else(unauthenticated)?;
+        let (session_id, principal_id, principal_kind) = row.ok_or_else(unauthenticated)?;
+        let kind = parse_principal_kind(&principal_kind).map_err(|_| unauthenticated())?;
         let principal = fetch_principal(
             tx.executor(),
-            PrincipalId::parse(&format!("usr_{principal_id}"))?,
+            PrincipalId::parse(&format!("{}{principal_id}", kind.prefix()))?,
         )
         .await?;
         tx.commit().await?;
@@ -256,22 +267,30 @@ impl AuthService {
         session: AuthenticatedSession,
         idempotency_key: Option<IdempotencyKey>,
     ) -> Result<(), KernelError> {
-        let idempotency = idempotency_key
-            .map(|key| {
-                let identity = serde_json::to_vec(&(session.session_id, session.principal.id))
-                    .map_err(|_| KernelError::Crypto)?;
-                Ok::<_, KernelError>(IdempotencyRequest {
-                    key,
-                    digest: request_digest(&identity),
-                })
-            })
-            .transpose()?;
+        let idempotency = idempotency_key.map(|key| {
+            let identity = format!(
+                "{}:{}",
+                session.session_id.as_uuid(),
+                session.principal.id.to_external()
+            );
+            IdempotencyRequest {
+                key,
+                digest: canonical_request_digest(
+                    IdempotencyMethod::Post,
+                    "/api/v1/auth/logout",
+                    &[],
+                    Some(&identity),
+                    &[],
+                ),
+            }
+        });
         let tenant_id = session.context.tenant_id();
         let mut tx = pools.begin_tenant_tx(session.context).await?;
         let scope = IdempotencyScope::Tenant(tenant_id);
         if replay(
             tx.executor(),
             &scope,
+            IdempotencyMethod::Post,
             "/api/v1/auth/logout",
             idempotency.as_ref(),
         )
@@ -291,11 +310,14 @@ impl AuthService {
             persist(
                 tx.executor(),
                 &scope,
+                IdempotencyMethod::Post,
                 "/api/v1/auth/logout",
                 idempotency.as_ref(),
-                204,
-                json!(null),
-                self.idempotency_ttl,
+                StoredResponse {
+                    status: 204,
+                    body: json!(null),
+                    ttl: self.idempotency_ttl,
+                },
             )
             .await?;
         }

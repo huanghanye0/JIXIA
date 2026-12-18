@@ -2,38 +2,30 @@ use super::{token, AuthService};
 use crate::KernelError;
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
-    AuthSessionResponse, CredentialId, Organization, OrganizationId, OrganizationKind,
-    OrganizationStatus, Principal, PrincipalId, PrincipalKind, PrincipalStatus, Slug, TenantId,
-    TokenType, UtcTimestamp,
+    AuthSessionResponse, CredentialId, Organization, OrganizationId, Principal, PrincipalId,
+    PrincipalKind, Slug, TenantId, TokenType, UtcTimestamp,
 };
-use jixia_domain_identity::personal_org_name;
+use jixia_domain_identity::{
+    parse_organization_kind, parse_organization_status, parse_principal_kind,
+    parse_principal_status, personal_org_name,
+};
 use sqlx::{postgres::PgRow, Row};
 
-fn principal(row: PgRow) -> Result<Principal, KernelError> {
-    let kind: String = row.try_get("kind")?;
-    let prefix = match kind.as_str() {
-        "human" => "usr",
-        "agent" => "agt",
-        "service" => "svc",
-        _ => return Err(KernelError::Crypto),
-    };
+pub(crate) fn principal_from_row(row: &PgRow) -> Result<Principal, KernelError> {
+    let kind = parse_principal_kind(row.try_get::<String, _>("kind")?.as_str())?;
     let id = PrincipalId::parse(&format!(
-        "{prefix}_{}",
+        "{}{}",
+        kind.prefix(),
         row.try_get::<String, _>("id_text")?
     ))?;
-    let status: String = row.try_get("status")?;
+    let status = parse_principal_status(row.try_get::<String, _>("status")?.as_str())?;
     Ok(Principal {
         id,
-        kind: id.kind(),
+        kind,
         tenant_id: TenantId::parse(&format!("tnt_{}", row.try_get::<String, _>("tenant_text")?))?,
         email: row.try_get("email")?,
         display_name: row.try_get("display_name")?,
-        status: match status.as_str() {
-            "active" => PrincipalStatus::Active,
-            "suspended" => PrincipalStatus::Suspended,
-            "revoked" => PrincipalStatus::Revoked,
-            _ => return Err(KernelError::Crypto),
-        },
+        status,
         created_at: UtcTimestamp::from_jiff(
             row.try_get::<SqlTimestamp, _>("created_at")?.to_jiff(),
         ),
@@ -41,53 +33,96 @@ fn principal(row: PgRow) -> Result<Principal, KernelError> {
             row.try_get::<SqlTimestamp, _>("updated_at")?.to_jiff(),
         ),
     })
+}
+
+pub(crate) fn organization_from_row(row: &PgRow) -> Result<Organization, KernelError> {
+    let organization_kind =
+        parse_organization_kind(row.try_get::<String, _>("organization_kind")?.as_str())?;
+    let owner_text: Option<String> = row.try_get("owner_text")?;
+    let owner_kind: Option<String> = row.try_get("owner_kind")?;
+    let owner_principal_id = match (owner_text, owner_kind) {
+        (Some(text), Some(kind)) => {
+            let kind = parse_principal_kind(&kind)?;
+            Some(PrincipalId::parse(&format!("{}{}", kind.prefix(), text))?)
+        }
+        (None, None) => None,
+        _ => return Err(KernelError::Crypto),
+    };
+    let status = parse_organization_status(row.try_get::<String, _>("status")?.as_str())?;
+    Ok(Organization {
+        id: OrganizationId::parse(&format!("org_{}", row.try_get::<String, _>("id_text")?))?,
+        tenant_id: TenantId::parse(&format!("tnt_{}", row.try_get::<String, _>("tenant_text")?))?,
+        organization_kind,
+        owner_principal_id,
+        slug: Slug::parse(&row.try_get::<String, _>("slug")?)?,
+        name: row.try_get("name")?,
+        status,
+        created_at: UtcTimestamp::from_jiff(
+            row.try_get::<SqlTimestamp, _>("created_at")?.to_jiff(),
+        ),
+        updated_at: UtcTimestamp::from_jiff(
+            row.try_get::<SqlTimestamp, _>("updated_at")?.to_jiff(),
+        ),
+    })
+}
+
+pub(crate) async fn find_principal(
+    conn: &mut sqlx::PgConnection,
+    id: PrincipalId,
+) -> Result<Option<Principal>, KernelError> {
+    let row = sqlx::query("SELECT id::text AS id_text, tenant_id::text AS tenant_text, kind, email, display_name, status, created_at, updated_at FROM core.principals WHERE id=$1")
+        .bind(id.as_uuid())
+        .fetch_optional(conn)
+        .await?;
+    row.as_ref().map(principal_from_row).transpose()
+}
+
+pub(crate) async fn find_principal_for_path(
+    conn: &mut sqlx::PgConnection,
+    requested: PrincipalId,
+) -> Result<Option<Principal>, KernelError> {
+    match find_principal(conn, requested).await? {
+        Some(principal) if principal.id == requested => Ok(Some(principal)),
+        _ => Ok(None),
+    }
 }
 
 pub(crate) async fn fetch_principal(
     conn: &mut sqlx::PgConnection,
     id: PrincipalId,
 ) -> Result<Principal, KernelError> {
-    principal(sqlx::query("SELECT id::text AS id_text, tenant_id::text AS tenant_text, kind,email,display_name,status,created_at,updated_at FROM core.principals WHERE id=$1")
-        .bind(id.as_uuid()).fetch_one(conn).await?)
+    find_principal(conn, id).await?.ok_or(KernelError::Crypto)
 }
 
 pub(crate) async fn find_principal_by_email(
     conn: &mut sqlx::PgConnection,
     email: &str,
 ) -> Result<Option<Principal>, KernelError> {
-    sqlx::query("SELECT id::text AS id_text, tenant_id::text AS tenant_text, kind,email,display_name,status,created_at,updated_at FROM core.principals WHERE lower(email)=$1")
-        .bind(email).fetch_optional(conn).await?.map(principal).transpose()
+    let row = sqlx::query("SELECT id::text AS id_text, tenant_id::text AS tenant_text, kind, email, display_name, status, created_at, updated_at FROM core.principals WHERE lower(email)=$1")
+        .bind(email)
+        .fetch_optional(conn)
+        .await?;
+    row.as_ref().map(principal_from_row).transpose()
+}
+
+pub(crate) async fn find_organization(
+    conn: &mut sqlx::PgConnection,
+    id: OrganizationId,
+) -> Result<Option<Organization>, KernelError> {
+    let row = sqlx::query("SELECT o.id::text AS id_text, o.tenant_id::text AS tenant_text, o.organization_kind, o.owner_principal_id::text AS owner_text, owner.kind AS owner_kind, o.slug, o.name, o.status, o.created_at, o.updated_at FROM core.organizations o LEFT JOIN core.principals owner ON owner.tenant_id=o.tenant_id AND owner.id=o.owner_principal_id WHERE o.id=$1")
+        .bind(id.as_uuid())
+        .fetch_optional(conn)
+        .await?;
+    row.as_ref().map(organization_from_row).transpose()
 }
 
 pub(crate) async fn fetch_organization(
     conn: &mut sqlx::PgConnection,
     id: OrganizationId,
 ) -> Result<Organization, KernelError> {
-    let row = sqlx::query("SELECT id::text AS id_text, tenant_id::text AS tenant_text,owner_principal_id::text AS owner_text,slug,name,status,created_at,updated_at FROM core.organizations WHERE id=$1 AND organization_kind='personal'")
-        .bind(id.as_uuid()).fetch_one(conn).await?;
-    Ok(Organization {
-        id,
-        tenant_id: TenantId::parse(&format!("tnt_{}", row.try_get::<String, _>("tenant_text")?))?,
-        organization_kind: OrganizationKind::Personal,
-        owner_principal_id: Some(PrincipalId::parse(&format!(
-            "usr_{}",
-            row.try_get::<String, _>("owner_text")?
-        ))?),
-        slug: Slug::parse(&row.try_get::<String, _>("slug")?)?,
-        name: row.try_get("name")?,
-        status: match row.try_get::<String, _>("status")?.as_str() {
-            "active" => OrganizationStatus::Active,
-            "suspended" => OrganizationStatus::Suspended,
-            "archived" => OrganizationStatus::Archived,
-            _ => return Err(KernelError::Crypto),
-        },
-        created_at: UtcTimestamp::from_jiff(
-            row.try_get::<SqlTimestamp, _>("created_at")?.to_jiff(),
-        ),
-        updated_at: UtcTimestamp::from_jiff(
-            row.try_get::<SqlTimestamp, _>("updated_at")?.to_jiff(),
-        ),
-    })
+    find_organization(conn, id)
+        .await?
+        .ok_or(KernelError::Crypto)
 }
 
 pub(crate) async fn create_human(

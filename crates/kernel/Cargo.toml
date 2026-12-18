@@ -13,6 +13,7 @@ workspace = true
 jixia-contracts = { path = "../contracts" }
 jixia-kernel-boundary = { path = "../kernel-boundary" }
 jixia-domain-identity = { path = "../domain-identity" }
+jixia-domain-space = { path = "../domain-space" }
 sqlx.workspace = true
 jiff.workspace = true
 jiff-sqlx.workspace = true

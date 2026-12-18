@@ -6,14 +6,18 @@
 pub mod audit;
 pub mod auth;
 pub mod bootstrap;
-pub mod idempotency;
-pub use auth::{AuthService, AuthenticatedSession};
-pub use bootstrap::get_system_tenant;
 pub mod error;
+pub mod guard;
+pub mod idempotency;
+pub mod identity_service;
 pub mod migrations;
+pub mod outbox;
 pub mod pool;
 pub mod repositories;
+pub mod space_service;
 pub mod tenant_tx;
+pub use auth::{AuthService, AuthenticatedSession};
+pub use bootstrap::get_system_tenant;
 
 pub use audit::PgDeniedAuditSink;
 pub use error::KernelError;

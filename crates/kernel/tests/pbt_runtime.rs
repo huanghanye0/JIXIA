@@ -1,14 +1,17 @@
-use jixia_contracts::{TenantId, UuidString};
+use jixia_contracts::{PrincipalId, PrincipalKind, TenantId, UuidString};
 use jixia_domain_identity::SessionToken;
 use jixia_domain_identity::{
-    is_valid_idempotency_key, is_valid_route_template, IdempotencyKey, IdempotencyScope,
-    RequestDigest,
+    is_valid_idempotency_key, is_valid_route_template, IdempotencyKey, IdempotencyMethod,
+    IdempotencyScope, RequestDigest,
+};
+use jixia_domain_space::{
+    next_configuration_version, validate_capability_id, validate_policy_target, SpaceError,
 };
 use jixia_kernel::auth::{
     password::PasswordHasherService,
     token::{token_digest, token_from_entropy},
 };
-use jixia_kernel::idempotency::request_digest;
+use jixia_kernel::idempotency::{canonical_request_digest, request_digest};
 use jixia_kernel::tenant_config_value;
 use secrecy::SecretString;
 use std::sync::OnceLock;
@@ -292,5 +295,202 @@ proptest! {
         prop_assert_eq!(digest.as_bytes(), &digest_bytes);
         prop_assert_eq!(RequestDigest::from_slice(&digest_bytes).ok(), Some(digest));
         prop_assert!(RequestDigest::from_slice(&digest_bytes[..31]).is_err());
+    }
+}
+
+fn method_from_index(index: usize) -> IdempotencyMethod {
+    match index {
+        0 => IdempotencyMethod::Post,
+        1 => IdempotencyMethod::Put,
+        2 => IdempotencyMethod::Patch,
+        _ => IdempotencyMethod::Delete,
+    }
+}
+
+fn principal_kind_from_index(index: usize) -> PrincipalKind {
+    match index {
+        0 => PrincipalKind::Human,
+        1 => PrincipalKind::Agent,
+        _ => PrincipalKind::Service,
+    }
+}
+
+fn capability_from_segments(segments: &[String]) -> String {
+    segments.join(".")
+}
+
+fn expected_capability_grammar(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 128 {
+        return false;
+    }
+    let segments: Vec<&str> = raw.split('.').collect();
+    segments.len() == 3
+        && segments.iter().all(|segment| {
+            let mut bytes = segment.bytes();
+            matches!(bytes.next(), Some(first) if first.is_ascii_lowercase())
+                && bytes
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        })
+}
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_canonical_idempotency_digest_collision_and_method_isolation(
+        method_index in 0usize..4,
+        route_index in 0usize..4,
+        param_value in "[a-z0-9-]{0,40}",
+        other_param_value in "[a-z0-9-]{0,40}",
+        identity in proptest::option::of("[a-z0-9-]{0,24}"),
+        body in prop::collection::vec(any::<u8>(), 0..128),
+        other_body in prop::collection::vec(any::<u8>(), 0..128),
+    ) {
+        announce("pbt_canonical_idempotency_digest_collision_and_method_isolation");
+        let routes = [
+            "/api/v1/tenant",
+            "/api/v1/organizations/{organization_id}",
+            "/api/v1/principals/{principal_id}/credentials/{credential_id}/revoke",
+            "/api/v1/spaces/{space_id}/configuration",
+        ];
+        let method = method_from_index(method_index);
+        let route = routes[route_index];
+        let other_route = routes[(route_index + 1) % routes.len()];
+        let params = [("target_id", param_value.as_str())];
+        let other_params = [("target_id", other_param_value.as_str())];
+        let renamed_params = [("other_id", param_value.as_str())];
+        let digest = canonical_request_digest(method, route, &params, identity.as_deref(), &body);
+        prop_assert_eq!(
+            digest,
+            canonical_request_digest(method, route, &params, identity.as_deref(), &body)
+        );
+        for candidate_index in 0usize..4 {
+            let other_method = method_from_index(candidate_index);
+            if other_method != method {
+                prop_assert_ne!(
+                    digest,
+                    canonical_request_digest(other_method, route, &params, identity.as_deref(), &body)
+                );
+            }
+        }
+        prop_assert_ne!(
+            digest,
+            canonical_request_digest(method, other_route, &params, identity.as_deref(), &body)
+        );
+        prop_assert_ne!(
+            digest,
+            canonical_request_digest(method, route, &renamed_params, identity.as_deref(), &body)
+        );
+        if other_param_value != param_value {
+            prop_assert_ne!(
+                digest,
+                canonical_request_digest(method, route, &other_params, identity.as_deref(), &body)
+            );
+        }
+        if other_body != body {
+            prop_assert_ne!(
+                digest,
+                canonical_request_digest(method, route, &params, identity.as_deref(), &other_body)
+            );
+        }
+        if let Some(other_identity) = identity.as_deref().map(|value| format!("{value}x")) {
+            prop_assert_ne!(
+                digest,
+                canonical_request_digest(method, route, &params, Some(&other_identity), &body)
+            );
+        }
+        prop_assert_ne!(
+            canonical_request_digest(method, route, &[], None, &body),
+            canonical_request_digest(method, route, &[], Some(""), &body)
+        );
+        prop_assert_ne!(
+            canonical_request_digest(method, route, &[("a", "bc")], None, &body),
+            canonical_request_digest(method, route, &[("ab", "c")], None, &body)
+        );
+        prop_assert_ne!(
+            canonical_request_digest(method, route, &[("a", "x"), ("b", "y")], None, &body),
+            canonical_request_digest(method, route, &[("a", "y"), ("b", "x")], None, &body)
+        );
+    }
+
+    #[test]
+    fn pbt_space_policy_target_consistency_and_capability_grammar(
+        id_present in any::<bool>(),
+        id_kind_index in 0usize..3,
+        id_bytes in proptest::array::uniform16(any::<u8>()),
+        kind_present in any::<bool>(),
+        kind_index in 0usize..3,
+        segments in prop::collection::vec(
+            prop_oneof![
+                "[a-z][a-z0-9_]{0,6}",
+                "[A-Za-z0-9_]{0,6}",
+                "!{0,3}",
+                Just(String::new()),
+            ],
+            0..5,
+        ),
+    ) {
+        announce("pbt_space_policy_target_consistency_and_capability_grammar");
+        let id_kind = principal_kind_from_index(id_kind_index);
+        let principal_id = if id_present {
+            let raw = format!("{}{}", id_kind.prefix(), uuid_v7_text(id_bytes));
+            Some(match PrincipalId::parse(&raw) {
+                Ok(id) => id,
+                Err(_) => return Err(TestCaseError::fail("generated principal id rejected")),
+            })
+        } else {
+            None
+        };
+        let principal_kind = if kind_present { Some(principal_kind_from_index(kind_index)) } else { None };
+        let mismatched = matches!((principal_id, principal_kind), (Some(id), Some(kind)) if id.kind() != kind);
+        let target_result = validate_policy_target(principal_id, principal_kind);
+        if mismatched {
+            match target_result {
+                Err(error) => prop_assert_eq!(error.code(), "VALIDATION_FAILED"),
+                Ok(()) => return Err(TestCaseError::fail("mismatched principal target accepted")),
+            }
+        } else {
+            prop_assert_eq!(target_result, Ok(()));
+        }
+        prop_assert!(matches!(validate_policy_target(None, Some(PrincipalKind::Agent)), Ok(())));
+        let fixed_human = match PrincipalId::parse(&format!("usr_{}", uuid_v7_text(id_bytes))) {
+            Ok(id) => id,
+            Err(_) => return Err(TestCaseError::fail("usr id")),
+        };
+        let mismatch = validate_policy_target(Some(fixed_human), Some(PrincipalKind::Agent)).is_err();
+        prop_assert!(mismatch);
+        let capability = capability_from_segments(&segments);
+        let expected = expected_capability_grammar(&capability);
+        let result = validate_capability_id(&capability);
+        prop_assert_eq!(result.is_ok(), expected);
+        match result {
+            Ok(parsed) => prop_assert_eq!(parsed.as_str(), capability.as_str()),
+            Err(error) => prop_assert_eq!(error.code(), "VALIDATION_FAILED"),
+        }
+    }
+
+    #[test]
+    fn pbt_space_configuration_optimistic_version_monotonicity(
+        current in 0u32..=(i32::MAX as u32 + 5),
+        expected in 0u32..=(i32::MAX as u32 + 5),
+    ) {
+        announce("pbt_space_configuration_optimistic_version_monotonicity");
+        let result = next_configuration_version(current, expected);
+        if expected == current && current < i32::MAX as u32 {
+            prop_assert_eq!(result, Ok(current + 1));
+        } else {
+            match result {
+                Err(error) => {
+                    let precondition = matches!(error, SpaceError::PreconditionFailed { .. });
+                    prop_assert!(precondition);
+                    prop_assert_eq!(error.code(), "PRECONDITION_FAILED");
+                }
+                Ok(_) => return Err(TestCaseError::fail("invalid version pair accepted")),
+            }
+        }
+        let overflow = next_configuration_version(i32::MAX as u32, i32::MAX as u32);
+        let overflow_precondition = matches!(overflow, Err(SpaceError::PreconditionFailed { .. }));
+        prop_assert!(overflow_precondition);
+        prop_assert_eq!(next_configuration_version(1, 1), Ok(2));
+        prop_assert!(next_configuration_version(2, 1).is_err());
     }
 }

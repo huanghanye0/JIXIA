@@ -1,5 +1,6 @@
 use jixia_contracts::{
-    AuthSessionResponse, Principal, Problem, SystemTenantCreateResponse, Tenant,
+    AuthSessionResponse, Credential, ListResponse, Organization, Principal, Problem, Space,
+    SpaceConfiguration, SpacePolicy, SystemTenantCreateResponse, Tenant,
 };
 use serde_json::Value;
 use std::error::Error;
@@ -14,7 +15,27 @@ fn validate(schema: &str, value: &Value) -> Result<bool, String> {
             Ok(serde_json::from_value::<SystemTenantCreateResponse>(value.clone()).is_ok())
         }
         "tenant" => Ok(serde_json::from_value::<Tenant>(value.clone()).is_ok()),
+        "organization" => Ok(serde_json::from_value::<Organization>(value.clone()).is_ok()),
         "principal" => Ok(serde_json::from_value::<Principal>(value.clone()).is_ok()),
+        "credential" => Ok(serde_json::from_value::<Credential>(value.clone()).is_ok()),
+        "space" => Ok(serde_json::from_value::<Space>(value.clone()).is_ok()),
+        "space-policy" => Ok(serde_json::from_value::<SpacePolicy>(value.clone()).is_ok()),
+        "space-configuration" => {
+            Ok(serde_json::from_value::<SpaceConfiguration>(value.clone()).is_ok())
+        }
+        "organization-list" => {
+            Ok(serde_json::from_value::<ListResponse<Organization>>(value.clone()).is_ok())
+        }
+        "principal-list" => {
+            Ok(serde_json::from_value::<ListResponse<Principal>>(value.clone()).is_ok())
+        }
+        "credential-list" => {
+            Ok(serde_json::from_value::<ListResponse<Credential>>(value.clone()).is_ok())
+        }
+        "space-list" => Ok(serde_json::from_value::<ListResponse<Space>>(value.clone()).is_ok()),
+        "space-policy-list" => {
+            Ok(serde_json::from_value::<ListResponse<SpacePolicy>>(value.clone()).is_ok())
+        }
         "problem" => Ok(serde_json::from_value::<Problem>(value.clone()).is_ok()),
         other => Err(format!("unsupported live differential schema: {other}")),
     }

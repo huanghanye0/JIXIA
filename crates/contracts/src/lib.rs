@@ -7,8 +7,17 @@ pub mod events;
 pub mod http_dto;
 pub mod id;
 pub use http_dto::{
-    ErrorCode, ErrorDetail, InitialAdmin, LoginRequest, Problem, RegisterRequest,
-    SystemBootstrapAdminRequest, SystemTenantCreateRequest,
+    CredentialCreateRequest, ErrorCode, ErrorDetail, InitialAdmin, LoginRequest,
+    OrganizationCreateRequest, OrganizationUpdateRequest, PatchField, PrincipalCreateRequest,
+    PrincipalUpdateRequest, Problem, RegisterRequest, SpaceConfigurationPutRequest,
+    SpaceCreateRequest, SpacePolicyCreateRequest, SpacePolicyUpdateRequest, SpaceUpdateRequest,
+    StateTransitionRequest, SystemBootstrapAdminRequest, SystemTenantCreateRequest,
+    TenantUpdateRequest,
+};
+pub mod pagination;
+pub use pagination::{
+    CursorEntity, KeysetCursor, ListResponse, PageLimit, DEFAULT_PAGE_LIMIT, MAX_CURSOR_LEN,
+    MAX_PAGE_LIMIT, MIN_PAGE_LIMIT,
 };
 pub mod primitives;
 pub mod resource;

@@ -23,7 +23,7 @@ const PASSWORD: &str = "wave0-p@ssword";
 
 fn unique(prefix: &str) -> String {
     let uuid = uuid::Uuid::now_v7().simple().to_string();
-    format!("{prefix}-{}", &uuid[..20])
+    format!("{prefix}-{uuid}")
 }
 
 fn slug() -> jixia_contracts::Slug {

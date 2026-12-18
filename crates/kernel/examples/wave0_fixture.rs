@@ -117,12 +117,284 @@ async fn run(
         }
         ["verify-idempotency-safe"] => {
             let unsafe_rows: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM runtime.idempotency_keys WHERE response_body::text LIKE '%access_token%' OR response_body::text LIKE '%jxk_%' OR response_body::text LIKE '%password%'",
+                "SELECT count(*) FROM runtime.idempotency_keys WHERE response_body::text LIKE '%access_token%' OR response_body::text LIKE '%jxk_%' OR response_body ? 'password' OR response_body::text LIKE '%secret%' OR response_body::text LIKE '%argon2%'",
             )
             .fetch_one(&mut *connection)
             .await?;
             if unsafe_rows != 0 {
                 return Err("idempotency response_body contains forbidden secret material".into());
+            }
+        }
+        ["verify-human-revocation", tenant, principal] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let principal_id = PrincipalId::parse(principal)?;
+            let (kind, status): (String, String) = sqlx::query_as(
+                "SELECT kind, status FROM core.principals WHERE tenant_id=$1 AND id=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if status != "revoked" {
+                return Err(format!("principal status must be revoked, found {status}").into());
+            }
+            if kind == "human" {
+                let org_status: Option<String> = sqlx::query_scalar(
+                    "SELECT status FROM core.organizations WHERE tenant_id=$1 AND owner_principal_id=$2 AND organization_kind='personal'",
+                )
+                .bind(tenant_id.as_uuid())
+                .bind(principal_id.as_uuid())
+                .fetch_optional(&mut *connection)
+                .await?;
+                if org_status.as_deref() != Some("archived") {
+                    return Err(format!(
+                        "personal organization must be archived on revocation, found {:?}",
+                        org_status
+                    )
+                    .into());
+                }
+            }
+            let (active_sessions, revoked_sessions): (i64, i64) = sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE status='active'), count(*) FILTER (WHERE status='revoked' AND revoked_at IS NOT NULL) FROM runtime.auth_sessions WHERE tenant_id=$1 AND principal_id=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if active_sessions != 0 || revoked_sessions < 1 {
+                return Err(format!(
+                    "auth sessions not fully revoked: active={active_sessions} revoked={revoked_sessions}"
+                )
+                .into());
+            }
+            let (active_credentials, revoked_credentials): (i64, i64) = sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE status='active'), count(*) FILTER (WHERE status='revoked' AND revoked_at IS NOT NULL) FROM core.principal_credentials WHERE tenant_id=$1 AND principal_id=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if active_credentials != 0 || revoked_credentials < 1 {
+                return Err(format!(
+                    "credentials not fully revoked: active={active_credentials} revoked={revoked_credentials}"
+                )
+                .into());
+            }
+        }
+        ["verify-suspended-cascade", tenant, principal] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let principal_id = PrincipalId::parse(principal)?;
+            let status: String = sqlx::query_scalar(
+                "SELECT status FROM core.principals WHERE tenant_id=$1 AND id=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if status != "suspended" {
+                return Err(format!("principal status must be suspended, found {status}").into());
+            }
+            let active_sessions: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM runtime.auth_sessions WHERE tenant_id=$1 AND principal_id=$2 AND status='active'",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if active_sessions != 0 {
+                return Err(format!(
+                    "suspended principal still has {active_sessions} active sessions"
+                )
+                .into());
+            }
+            let active_credentials: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.principal_credentials WHERE tenant_id=$1 AND principal_id=$2 AND status='active'",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if active_credentials < 1 {
+                return Err("suspension must keep active credentials".into());
+            }
+            let org_status: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM core.organizations WHERE tenant_id=$1 AND owner_principal_id=$2 AND organization_kind='personal'",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_optional(&mut *connection)
+            .await?;
+            if org_status.as_deref() == Some("archived") {
+                return Err("suspension must not archive the personal organization".into());
+            }
+        }
+        ["verify-audit-deny", tenant, actor, action, min_count] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let actor_id = PrincipalId::parse(actor)?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.audit_logs WHERE tenant_id=$1 AND actor_principal_id=$2 AND action=$3 AND decision='deny'",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(actor_id.as_uuid())
+            .bind(action)
+            .fetch_one(&mut *connection)
+            .await?;
+            if count < min_count.parse::<i64>()? {
+                return Err(format!(
+                    "expected at least {min_count} denied audit rows for {action}, found {count}"
+                )
+                .into());
+            }
+        }
+        ["verify-allowed-write", tenant, event_type, entity_type, entity_id, operation] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let outbox_count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.outbox_events WHERE tenant_id=$1 AND event_type=$2 AND event_version=1 AND hop_count=0 AND payload->>'entity_type'=$3 AND payload->>'entity_id'=$4 AND payload->>'operation'=$5",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(event_type)
+            .bind(entity_type)
+            .bind(entity_id)
+            .bind(operation)
+            .fetch_one(&mut *connection)
+            .await?;
+            if outbox_count < 1 {
+                return Err(format!("missing outbox event {event_type} for {entity_id}").into());
+            }
+            let matched_audit: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.outbox_events o JOIN core.audit_logs a ON a.tenant_id=o.tenant_id AND a.correlation_id=o.correlation_id AND a.event_id=o.id WHERE o.tenant_id=$1 AND o.event_type=$2 AND a.decision='allow' AND a.reason_code='authz.allow' AND a.action=o.event_type",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(event_type)
+            .fetch_one(&mut *connection)
+            .await?;
+            if matched_audit < outbox_count {
+                return Err(format!(
+                    "outbox events lack matching allow audit rows: outbox={outbox_count} matched={matched_audit}"
+                )
+                .into());
+            }
+        }
+        ["verify-no-secret-material", tenant, canary] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let pattern = format!("%{canary}%");
+            let argon_pattern = "%$argon2%";
+            let idempotency_rows: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM runtime.idempotency_keys WHERE tenant_id=$1 AND (response_body::text LIKE $2 OR response_body::text LIKE $3)",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(&pattern)
+            .bind(argon_pattern)
+            .fetch_one(&mut *connection)
+            .await?;
+            let audit_rows: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.audit_logs WHERE tenant_id=$1 AND (to_jsonb(audit_logs)::text LIKE $2 OR to_jsonb(audit_logs)::text LIKE $3)",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(&pattern)
+            .bind(argon_pattern)
+            .fetch_one(&mut *connection)
+            .await?;
+            let outbox_rows: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.outbox_events WHERE tenant_id=$1 AND (to_jsonb(outbox_events)::text LIKE $2 OR to_jsonb(outbox_events)::text LIKE $3)",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(&pattern)
+            .bind(argon_pattern)
+            .fetch_one(&mut *connection)
+            .await?;
+            let credential_plaintext: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.principal_credentials WHERE tenant_id=$1 AND secret_hash LIKE $2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(&pattern)
+            .fetch_one(&mut *connection)
+            .await?;
+            if idempotency_rows != 0
+                || audit_rows != 0
+                || outbox_rows != 0
+                || credential_plaintext != 0
+            {
+                return Err(format!(
+                    "secret material leaked: idempotency={idempotency_rows} audit={audit_rows} outbox={outbox_rows} credentials={credential_plaintext}"
+                )
+                .into());
+            }
+        }
+        ["verify-credential-argon2", tenant, credential] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let credential_id = jixia_contracts::CredentialId::parse(credential)?;
+            let hash: String = sqlx::query_scalar(
+                "SELECT secret_hash FROM core.principal_credentials WHERE tenant_id=$1 AND id=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(credential_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if !hash.starts_with("$argon2id$") || hash.len() < 40 {
+                return Err("credential secret_hash is not a production Argon2id hash".into());
+            }
+        }
+        ["verify-config-version", tenant, space, version] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let space_id = jixia_contracts::SpaceId::parse(space)?;
+            let stored: i32 = sqlx::query_scalar(
+                "SELECT version FROM core.space_configurations WHERE tenant_id=$1 AND space_id=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if i64::from(stored) != version.parse::<i64>()? {
+                return Err(format!(
+                    "space configuration version mismatch: stored={stored} expected={version}"
+                )
+                .into());
+            }
+        }
+        ["verify-space-deleted", tenant, space, expected_slug] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let space_id = jixia_contracts::SpaceId::parse(space)?;
+            let (status, slug): (String, String) =
+                sqlx::query_as("SELECT status, slug FROM core.spaces WHERE tenant_id=$1 AND id=$2")
+                    .bind(tenant_id.as_uuid())
+                    .bind(space_id.as_uuid())
+                    .fetch_one(&mut *connection)
+                    .await?;
+            let deleted_present: bool = sqlx::query_scalar(
+                "SELECT deleted_at IS NOT NULL FROM core.spaces WHERE tenant_id=$1 AND id=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if status != "deleted" || !deleted_present || slug != *expected_slug {
+                return Err(format!(
+                    "space must be deleted with retained slug: status={status} deleted_at_set={deleted_present} slug={slug}"
+                )
+                .into());
+            }
+        }
+        ["verify-credential-status", tenant, credential, expected_status] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let credential_id = jixia_contracts::CredentialId::parse(credential)?;
+            let (status, revoked_present): (String, bool) = sqlx::query_as(
+                "SELECT status, revoked_at IS NOT NULL FROM core.principal_credentials WHERE tenant_id=$1 AND id=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(credential_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            let consistent = if expected_status == &"revoked" {
+                status == "revoked" && revoked_present
+            } else {
+                status == "active" && !revoked_present
+            };
+            if !consistent {
+                return Err(format!(
+                    "credential state mismatch: status={status} revoked_at_set={revoked_present} expected={expected_status}"
+                )
+                .into());
             }
         }
         _ => return Err("unsupported fixture command".into()),

@@ -2,12 +2,16 @@ use jixia_contracts::{
     effective_delegated_capabilities, evaluate, transition_agent_run, transition_credential,
     transition_delegation_grant, transition_membership, transition_organization,
     transition_principal, transition_space, transition_tenant, AgentRunId, AgentRunStatus,
-    ApprovalRequestId, AuditLogId, AuthorizationRequest, CapabilityId, CredentialId,
-    CredentialStatus, Decision, DelegationGrant, DelegationGrantId, DelegationGrantStatus,
-    DenyReason, EventEnvelope, EventId, MembershipId, MembershipStatus, OrganizationId,
-    OrganizationStatus, PermissionId, PolicyEffect, PolicyRule, PrincipalId, PrincipalKind,
-    PrincipalStatus, ResourceId, RoleAssignmentId, RoleId, SpaceConfigId, SpaceId, SpacePolicyId,
-    SpaceStatus, TenantId, TenantStatus, UtcTimestamp, CODE_INVALID_STATE_TRANSITION,
+    ApprovalRequestId, AuditLogId, AuthorizationRequest, CapabilityId, CredentialCreateRequest,
+    CredentialId, CredentialStatus, CursorEntity, Decision, DelegationGrant, DelegationGrantId,
+    DelegationGrantStatus, DenyReason, EventEnvelope, EventId, KeysetCursor, ListResponse,
+    MembershipId, MembershipStatus, OrganizationCreateRequest, OrganizationId, OrganizationStatus,
+    OrganizationUpdateRequest, PageLimit, PatchField, PermissionId, PolicyEffect, PolicyRule,
+    PrincipalCreateRequest, PrincipalId, PrincipalKind, PrincipalStatus, PrincipalUpdateRequest,
+    ResourceId, RoleAssignmentId, RoleId, SpaceConfigId, SpaceConfigurationPutRequest,
+    SpaceCreateRequest, SpaceId, SpacePolicyCreateRequest, SpacePolicyId, SpacePolicyUpdateRequest,
+    SpaceStatus, SpaceUpdateRequest, StateTransitionRequest, TenantId, TenantStatus,
+    TenantUpdateRequest, UtcTimestamp, CODE_INVALID_STATE_TRANSITION, MAX_CURSOR_LEN,
     MAX_EVENT_HOP_COUNT,
 };
 use proptest::prelude::*;
@@ -687,5 +691,588 @@ proptest! {
                 return Err(TestCaseError::fail(format!("invalid timestamp accepted: {timestamp}")));
             }
         }
+    }
+}
+
+fn uuid_from_v7_bytes(bytes: [u8; 16]) -> uuid::Uuid {
+    let text = uuid_v7_text(bytes);
+    match uuid::Uuid::parse_str(&text) {
+        Ok(id) => id,
+        Err(error) => panic!("canonical v7 uuid must parse: {error}"),
+    }
+}
+
+fn encode_b64url(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map(u32::from).unwrap_or(0);
+        let b2 = chunk.get(2).copied().map(u32::from).unwrap_or(0);
+        let combined = (b0 << 16) | (b1 << 8) | b2;
+        let indices = [
+            (combined >> 18) & 63,
+            (combined >> 12) & 63,
+            (combined >> 6) & 63,
+            combined & 63,
+        ];
+        let chars = match chunk.len() {
+            1 => 2,
+            2 => 3,
+            _ => 4,
+        };
+        for &index in &indices[..chars] {
+            out.push(char::from(ALPHABET[index as usize]));
+        }
+    }
+    out
+}
+
+fn ascii_text(bytes: Vec<u8>) -> Result<String, TestCaseError> {
+    String::from_utf8(bytes).map_err(|_| TestCaseError::fail("expected ascii bytes"))
+}
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_keyset_cursor_roundtrip_and_tamper_rejection(
+        entity_index in 0usize..13,
+        bytes in proptest::array::uniform16(any::<u8>()),
+        tamper_index in 0usize..64,
+    ) {
+        announce("pbt_keyset_cursor_roundtrip_and_tamper_rejection");
+        let entity = CursorEntity::ALL[entity_index];
+        let id = uuid_from_v7_bytes(bytes);
+        let cursor = match KeysetCursor::new(entity, id) {
+            Ok(cursor) => cursor,
+            Err(error) => return Err(TestCaseError::fail(format!("valid cursor rejected: {error}"))),
+        };
+        let encoded = cursor.encode();
+        prop_assert!(encoded.len() <= MAX_CURSOR_LEN);
+        prop_assert!(encoded.len() > 8);
+        prop_assert_eq!(KeysetCursor::decode(&encoded, entity).ok(), Some(cursor));
+        prop_assert_eq!(KeysetCursor::decode(&encoded, entity).map(|c| c.entity()), Ok(entity));
+        for other in CursorEntity::ALL {
+            if other != entity {
+                prop_assert!(
+                    KeysetCursor::decode(&encoded, other).is_err(),
+                    "cross-entity tag accepted"
+                );
+            }
+        }
+        for padded in [format!("{encoded}="), format!("{encoded}=="), format!("={encoded}")] {
+            prop_assert!(KeysetCursor::decode(&padded, entity).is_err(), "padding accepted");
+        }
+        for spaced in [
+            format!("{encoded} "),
+            format!(" {encoded}"),
+            format!("{encoded}\n"),
+            format!("{encoded}\t"),
+            format!("{encoded}\u{00a0}"),
+        ] {
+            prop_assert!(KeysetCursor::decode(&spaced, entity).is_err(), "whitespace accepted");
+        }
+        for forbidden in ['=', ' ', '!', '.', '+', '/', '\t', '\n'] {
+            let index = tamper_index % encoded.len();
+            let mut tampered = encoded.clone().into_bytes();
+            tampered[index] = forbidden as u8;            let tampered = ascii_text(tampered)?;
+            prop_assert!(
+                KeysetCursor::decode(&tampered, entity).is_err(),
+                "non-alphabet tamper accepted"
+            );
+        }
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let index = tamper_index % encoded.len();
+        let original = encoded.as_bytes()[index];
+        let mut replacement = alphabet[(tamper_index + 7) % alphabet.len()];
+        if replacement == original {
+            replacement = alphabet[(tamper_index + 11) % alphabet.len()];
+        }
+        let mut tampered = encoded.clone().into_bytes();
+        tampered[index] = replacement;        let tampered = ascii_text(tampered)?;
+        match KeysetCursor::decode(&tampered, entity) {
+            Ok(decoded) => prop_assert_ne!(decoded, cursor),
+            Err(error) => prop_assert_eq!(error.code(), "VALIDATION_FAILED"),
+        }
+
+        let uuid_text = uuid_v7_text(bytes);
+        let hex = uuid_text.replace('-', "");
+        let mut bad_version = hex.clone().into_bytes();
+        bad_version[12] = b'4';        let bad_version_hex = ascii_text(bad_version)?;
+        let crafted = encode_b64url(format!("v1:{}:{}", entity.tag(), bad_version_hex).as_bytes());
+        prop_assert!(
+            matches!(KeysetCursor::decode(&crafted, entity), Err(error) if error.code() == "VALIDATION_FAILED"),
+            "non-v7 uuid accepted"
+        );
+        let mut bad_variant = hex.clone().into_bytes();
+        bad_variant[16] = b'c';        let bad_variant_hex = ascii_text(bad_variant)?;
+        let crafted = encode_b64url(format!("v1:{}:{}", entity.tag(), bad_variant_hex).as_bytes());
+        prop_assert!(
+            matches!(KeysetCursor::decode(&crafted, entity), Err(error) if error.code() == "VALIDATION_FAILED"),
+            "non-RFC9562 variant accepted"
+        );
+        let mut uppercase = hex.clone().into_bytes();
+        uppercase[0] = if uppercase[0].is_ascii_digit() { b'A' } else { uppercase[0].to_ascii_uppercase() };        let uppercase_hex = ascii_text(uppercase)?;
+        let crafted = encode_b64url(format!("v1:{}:{}", entity.tag(), uppercase_hex).as_bytes());
+        prop_assert!(
+            matches!(KeysetCursor::decode(&crafted, entity), Err(error) if error.code() == "VALIDATION_FAILED"),
+            "uppercase hex accepted"
+        );
+        let wrong_version = encode_b64url(format!("v2:{}:{}", entity.tag(), hex).as_bytes());
+        prop_assert!(KeysetCursor::decode(&wrong_version, entity).is_err());
+        let wrong_tag = encode_b64url(format!("v1:{}:{}", "zzz", hex).as_bytes());
+        prop_assert!(KeysetCursor::decode(&wrong_tag, entity).is_err());
+        let other_tag = CursorEntity::ALL[(entity_index + 1) % CursorEntity::ALL.len()].tag();
+        let cross = encode_b64url(format!("v1:{other_tag}:{hex}").as_bytes());
+        prop_assert!(KeysetCursor::decode(&cross, entity).is_err());
+        let trailing = encode_b64url(format!("v1:{}:{hex}0", entity.tag()).as_bytes());
+        prop_assert!(KeysetCursor::decode(&trailing, entity).is_err());
+        prop_assert!(KeysetCursor::decode("", entity).is_err());
+        prop_assert!(KeysetCursor::decode(&"A".repeat(MAX_CURSOR_LEN + 1), entity).is_err());
+        prop_assert!(PageLimit::new(0).is_err());
+        prop_assert!(PageLimit::new(101).is_err());
+        prop_assert_eq!(PageLimit::new(1).map(PageLimit::value), Ok(1));
+        prop_assert_eq!(PageLimit::new(100).map(PageLimit::value), Ok(100));
+        prop_assert_eq!(PageLimit::default().value(), 20);
+        let _ = ListResponse::<jixia_contracts::Tenant> {
+            items: Vec::new(),
+            next_cursor: None,
+        };
+    }
+}
+
+const PBT_ORG_ID: &str = "org_01900000-0000-7000-8000-000000000101";
+const PBT_USR_ID: &str = "usr_01900000-0000-7000-8000-000000000102";
+const PBT_CAP: &str = "space.content.read";
+
+macro_rules! reject_unknown_field {
+    ($ty:ty, $base:expr, $key:expr) => {{
+        let mut value = $base.clone();
+        value[$key] = json!(true);
+        prop_assert!(
+            serde_json::from_value::<$ty>(value).is_err(),
+            "{} accepted an unknown field",
+            stringify!($ty)
+        );
+    }};
+}
+
+macro_rules! reject_null_field {
+    ($ty:ty, $base:expr, $field:expr) => {{
+        let mut value = $base.clone();
+        value[$field] = Value::Null;
+        prop_assert!(
+            serde_json::from_value::<$ty>(value).is_err(),
+            "{} accepted null for {}",
+            stringify!($ty),
+            $field
+        );
+    }};
+}
+
+fn check_principal_create_tristate(base: &Value) -> Result<(), TestCaseError> {
+    let with_value = match serde_json::from_value::<PrincipalCreateRequest>(base.clone()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "valid principal create rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(
+        &with_value.email,
+        &PatchField::Value("user@example.com".to_owned())
+    );
+    let mut missing = base.clone();
+    missing.as_object_mut().map(|object| object.remove("email"));
+    let missing = match serde_json::from_value::<PrincipalCreateRequest>(missing) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "omitted email rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(&missing.email, &PatchField::Missing);
+    let mut nulled = base.clone();
+    nulled["email"] = Value::Null;
+    let nulled = match serde_json::from_value::<PrincipalCreateRequest>(nulled) {
+        Ok(parsed) => parsed,
+        Err(error) => return Err(TestCaseError::fail(format!("null email rejected: {error}"))),
+    };
+    prop_assert_eq!(&nulled.email, &PatchField::Null);
+    prop_assert_ne!(&missing.email, &nulled.email);
+    Ok(())
+}
+
+fn check_principal_update_tristate(base: &Value) -> Result<(), TestCaseError> {
+    let with_value = match serde_json::from_value::<PrincipalUpdateRequest>(base.clone()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "valid principal update rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(
+        &with_value.email,
+        &PatchField::Value("user@example.com".to_owned())
+    );
+    let mut missing = base.clone();
+    missing.as_object_mut().map(|object| object.remove("email"));
+    let missing = match serde_json::from_value::<PrincipalUpdateRequest>(missing) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "omitted email rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(&missing.email, &PatchField::Missing);
+    let mut nulled = base.clone();
+    nulled["email"] = Value::Null;
+    let nulled = match serde_json::from_value::<PrincipalUpdateRequest>(nulled) {
+        Ok(parsed) => parsed,
+        Err(error) => return Err(TestCaseError::fail(format!("null email rejected: {error}"))),
+    };
+    prop_assert_eq!(&nulled.email, &PatchField::Null);
+    prop_assert_ne!(&missing.email, &nulled.email);
+    Ok(())
+}
+
+fn check_space_policy_create_tristate(base: &Value) -> Result<(), TestCaseError> {
+    let full = match serde_json::from_value::<SpacePolicyCreateRequest>(base.clone()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "valid policy create rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(
+        &full.principal_id,
+        &PatchField::Value(match PrincipalId::parse(PBT_USR_ID) {
+            Ok(id) => id,
+            Err(_) => return Err(TestCaseError::fail("fixed usr id")),
+        })
+    );
+    prop_assert_eq!(
+        &full.principal_kind,
+        &PatchField::Value(PrincipalKind::Human)
+    );
+    let mut missing = base.clone();
+    if let Some(object) = missing.as_object_mut() {
+        object.remove("principal_id");
+        object.remove("principal_kind");
+    }
+    let missing = match serde_json::from_value::<SpacePolicyCreateRequest>(missing) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "omitted policy target rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(&missing.principal_id, &PatchField::Missing);
+    prop_assert_eq!(&missing.principal_kind, &PatchField::Missing);
+    let mut nulled = base.clone();
+    nulled["principal_id"] = Value::Null;
+    nulled["principal_kind"] = Value::Null;
+    let nulled = match serde_json::from_value::<SpacePolicyCreateRequest>(nulled) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "null policy target rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(&nulled.principal_id, &PatchField::Null);
+    prop_assert_eq!(&nulled.principal_kind, &PatchField::Null);
+    prop_assert_ne!(&missing.principal_id, &nulled.principal_id);
+    prop_assert_ne!(&missing.principal_kind, &nulled.principal_kind);
+    Ok(())
+}
+
+fn check_space_policy_update_tristate(base: &Value) -> Result<(), TestCaseError> {
+    let full = match serde_json::from_value::<SpacePolicyUpdateRequest>(base.clone()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "valid policy update rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(
+        &full.principal_id,
+        &PatchField::Value(match PrincipalId::parse(PBT_USR_ID) {
+            Ok(id) => id,
+            Err(_) => return Err(TestCaseError::fail("fixed usr id")),
+        })
+    );
+    prop_assert_eq!(
+        &full.principal_kind,
+        &PatchField::Value(PrincipalKind::Human)
+    );
+    let mut missing = base.clone();
+    if let Some(object) = missing.as_object_mut() {
+        object.remove("principal_id");
+        object.remove("principal_kind");
+    }
+    let missing = match serde_json::from_value::<SpacePolicyUpdateRequest>(missing) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "omitted policy target rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(&missing.principal_id, &PatchField::Missing);
+    prop_assert_eq!(&missing.principal_kind, &PatchField::Missing);
+    let mut nulled = base.clone();
+    nulled["principal_id"] = Value::Null;
+    nulled["principal_kind"] = Value::Null;
+    let nulled = match serde_json::from_value::<SpacePolicyUpdateRequest>(nulled) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(TestCaseError::fail(format!(
+                "null policy target rejected: {error}"
+            )))
+        }
+    };
+    prop_assert_eq!(&nulled.principal_id, &PatchField::Null);
+    prop_assert_eq!(&nulled.principal_kind, &PatchField::Null);
+    prop_assert_ne!(&missing.principal_id, &nulled.principal_id);
+    prop_assert_ne!(&missing.principal_kind, &nulled.principal_kind);
+    Ok(())
+}
+
+fn check_wave1_request_dto(
+    dto_index: usize,
+    unknown_key: &str,
+    null_selector: usize,
+) -> Result<(), TestCaseError> {
+    match dto_index {
+        0 => {
+            let base = json!({"name":"Tenant Name","allow_self_registration":true});
+            reject_unknown_field!(TenantUpdateRequest, base, unknown_key);
+            reject_null_field!(TenantUpdateRequest, base, "name");
+            reject_null_field!(TenantUpdateRequest, base, "allow_self_registration");
+            let parsed = match serde_json::from_value::<TenantUpdateRequest>(base) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid tenant update rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.name.as_deref(), Some("Tenant Name"));
+            prop_assert_eq!(parsed.allow_self_registration, Some(true));
+            let empty = match serde_json::from_value::<TenantUpdateRequest>(json!({})) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "empty tenant update rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert!(empty.name.is_none() && empty.allow_self_registration.is_none());
+        }
+        1 => {
+            let base = json!({"slug":"acme","name":"Acme"});
+            reject_unknown_field!(OrganizationCreateRequest, base, unknown_key);
+            reject_null_field!(OrganizationCreateRequest, base, "slug");
+            reject_null_field!(OrganizationCreateRequest, base, "name");
+            prop_assert!(serde_json::from_value::<OrganizationCreateRequest>(base).is_ok());
+        }
+        2 => {
+            let base = json!({"slug":"acme","name":"Acme"});
+            reject_unknown_field!(OrganizationUpdateRequest, base, unknown_key);
+            reject_null_field!(OrganizationUpdateRequest, base, "slug");
+            reject_null_field!(OrganizationUpdateRequest, base, "name");
+            let empty = match serde_json::from_value::<OrganizationUpdateRequest>(json!({})) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "empty organization update rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert!(empty.slug.is_none() && empty.name.is_none());
+            prop_assert!(serde_json::from_value::<OrganizationUpdateRequest>(base).is_ok());
+        }
+        3 => {
+            let base = json!({"to_status":"active"});
+            reject_unknown_field!(StateTransitionRequest, base, unknown_key);
+            reject_null_field!(StateTransitionRequest, base, "to_status");
+            let empty_status =
+                serde_json::from_value::<StateTransitionRequest>(json!({"to_status":""}));
+            prop_assert!(empty_status.is_err());
+            let parsed = match serde_json::from_value::<StateTransitionRequest>(base) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid transition rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.to_status, "active");
+        }
+        4 => {
+            let base = json!({"kind":"human","email":"user@example.com","display_name":"User"});
+            reject_unknown_field!(PrincipalCreateRequest, base, unknown_key);
+            reject_null_field!(PrincipalCreateRequest, base, "kind");
+            reject_null_field!(PrincipalCreateRequest, base, "display_name");
+            check_principal_create_tristate(&base)?;
+        }
+        5 => {
+            let base = json!({"email":"user@example.com","display_name":"User"});
+            reject_unknown_field!(PrincipalUpdateRequest, base, unknown_key);
+            reject_null_field!(PrincipalUpdateRequest, base, "display_name");
+            check_principal_update_tristate(&base)?;
+        }
+        6 => {
+            let base = json!({"credential_kind":"password","secret":"dto-secret-canary","expires_at":"2026-01-01T00:00:00Z"});
+            reject_unknown_field!(CredentialCreateRequest, base, unknown_key);
+            reject_null_field!(CredentialCreateRequest, base, "credential_kind");
+            reject_null_field!(CredentialCreateRequest, base, "secret");
+            let empty_secret = serde_json::from_value::<CredentialCreateRequest>(
+                json!({"credential_kind":"password","secret":""}),
+            );
+            prop_assert!(empty_secret.is_err());
+            let parsed = match serde_json::from_value::<CredentialCreateRequest>(base.clone()) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid credential create rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert!(matches!(&parsed.expires_at, PatchField::Value(_)));
+            let mut missing = base.clone();
+            missing
+                .as_object_mut()
+                .map(|object| object.remove("expires_at"));
+            let missing = match serde_json::from_value::<CredentialCreateRequest>(missing) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "omitted expires_at rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(&missing.expires_at, &PatchField::Missing);
+            let mut nulled = base.clone();
+            nulled["expires_at"] = Value::Null;
+            let nulled = match serde_json::from_value::<CredentialCreateRequest>(nulled) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "null expires_at rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(&nulled.expires_at, &PatchField::Null);
+            prop_assert_ne!(&missing.expires_at, &nulled.expires_at);
+            let debug = format!("{parsed:?}");
+            prop_assert!(!debug.contains("dto-secret-canary"));
+            prop_assert!(debug.contains("[REDACTED]"));
+        }
+        7 => {
+            let base = json!({"organization_id":PBT_ORG_ID,"slug":"space-one","name":"Space One","visibility":"private"});
+            reject_unknown_field!(SpaceCreateRequest, base, unknown_key);
+            for field in ["organization_id", "slug", "name", "visibility"] {
+                reject_null_field!(SpaceCreateRequest, base, field);
+            }
+            prop_assert!(serde_json::from_value::<SpaceCreateRequest>(base).is_ok());
+        }
+        8 => {
+            let base = json!({"slug":"space-one","name":"Space One","visibility":"public"});
+            reject_unknown_field!(SpaceUpdateRequest, base, unknown_key);
+            for field in ["slug", "name", "visibility"] {
+                reject_null_field!(SpaceUpdateRequest, base, field);
+            }
+            let empty = match serde_json::from_value::<SpaceUpdateRequest>(json!({})) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "empty space update rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert!(
+                empty.slug.is_none() && empty.name.is_none() && empty.visibility.is_none()
+            );
+            prop_assert!(serde_json::from_value::<SpaceUpdateRequest>(base).is_ok());
+        }
+        9 => {
+            let base = json!({"effect":"allow","principal_id":PBT_USR_ID,"principal_kind":"human","capability_id":PBT_CAP});
+            reject_unknown_field!(SpacePolicyCreateRequest, base, unknown_key);
+            reject_null_field!(SpacePolicyCreateRequest, base, "effect");
+            reject_null_field!(SpacePolicyCreateRequest, base, "capability_id");
+            check_space_policy_create_tristate(&base)?;
+        }
+        10 => {
+            let base = json!({"effect":"deny","principal_id":PBT_USR_ID,"principal_kind":"human","capability_id":"space.content.write"});
+            reject_unknown_field!(SpacePolicyUpdateRequest, base, unknown_key);
+            reject_null_field!(SpacePolicyUpdateRequest, base, "effect");
+            reject_null_field!(SpacePolicyUpdateRequest, base, "capability_id");
+            check_space_policy_update_tristate(&base)?;
+            let empty = match serde_json::from_value::<SpacePolicyUpdateRequest>(json!({})) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "empty policy update rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert!(empty.effect.is_none() && empty.capability_id.is_none());
+            prop_assert_eq!(empty.principal_id, PatchField::Missing);
+        }
+        11 => {
+            let base = json!({"version":1,"require_approval_for_high_risk":true,"allow_agent_autonomy":false});
+            reject_unknown_field!(SpaceConfigurationPutRequest, base, unknown_key);
+            for field in [
+                "version",
+                "require_approval_for_high_risk",
+                "allow_agent_autonomy",
+            ] {
+                reject_null_field!(SpaceConfigurationPutRequest, base, field);
+            }
+            let zero_version = serde_json::from_value::<SpaceConfigurationPutRequest>(
+                json!({"version":0,"require_approval_for_high_risk":true,"allow_agent_autonomy":false}),
+            );
+            prop_assert!(zero_version.is_err());
+            let huge_version = serde_json::from_value::<SpaceConfigurationPutRequest>(
+                json!({"version":4294967296_u64,"require_approval_for_high_risk":true,"allow_agent_autonomy":false}),
+            );
+            prop_assert!(huge_version.is_err());
+            let parsed = match serde_json::from_value::<SpaceConfigurationPutRequest>(base) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid configuration rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.version, 1);
+            prop_assert!(parsed.require_approval_for_high_risk);
+            prop_assert!(!parsed.allow_agent_autonomy);
+        }
+        _ => return Err(TestCaseError::fail("invalid DTO index")),
+    }
+    let _ = null_selector;
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_wave1_request_strict_unknown_field_and_null_rejection(
+        dto_index in 0usize..12,
+        unknown_key in "extra_[a-z0-9]{1,24}",
+        null_selector in 0usize..16,
+    ) {
+        announce("pbt_wave1_request_strict_unknown_field_and_null_rejection");
+        check_wave1_request_dto(dto_index, &unknown_key, null_selector)?;
     }
 }
