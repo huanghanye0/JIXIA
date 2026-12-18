@@ -1,9 +1,100 @@
 use jixia_contracts::{TenantId, UuidString};
+use jixia_domain_identity::SessionToken;
 use jixia_domain_identity::{
     is_valid_idempotency_key, is_valid_route_template, IdempotencyKey, IdempotencyScope,
     RequestDigest,
 };
+use jixia_kernel::auth::{
+    password::PasswordHasherService,
+    token::{token_digest, token_from_entropy},
+};
+use jixia_kernel::idempotency::request_digest;
 use jixia_kernel::tenant_config_value;
+use secrecy::SecretString;
+use std::sync::OnceLock;
+
+fn cheap_passwords() -> &'static PasswordHasherService {
+    static PASSWORDS: OnceLock<PasswordHasherService> = OnceLock::new();
+    PASSWORDS.get_or_init(|| {
+        PasswordHasherService::with_params(
+            argon2::Params::new(8, 1, 1, None).expect("test parameters"),
+        )
+        .expect("test hasher")
+    })
+}
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_session_token_roundtrip_and_tamper_rejection(bytes in proptest::array::uniform16(any::<u8>()), entropy in proptest::array::uniform32(any::<u8>()), index in 0_usize..80) {
+        announce("pbt_session_token_roundtrip_and_tamper_rejection");
+        let tenant = TenantId::parse(&format!("tnt_{}", uuid_v7_text(bytes))).expect("tenant");
+        let token = token_from_entropy(tenant, &entropy).expect("token");
+        prop_assert_eq!(SessionToken::parse(token.as_str()).ok(), Some(token.clone()));
+        prop_assert_eq!(token.tenant_id(), tenant);
+        let pepper = SecretString::from("test-pepper-with-at-least-32-bytes");
+        let digest = token_digest(&pepper, token.as_str()).expect("digest");
+        let mut tampered = token.as_str().as_bytes().to_vec();
+        tampered[index] = if tampered[index] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered).expect("ascii");
+        prop_assert_ne!(token_digest(&pepper, &tampered).expect("digest"), digest);
+        prop_assert!(SessionToken::parse(&format!("{}!", token.as_str())).is_err(), "overlong token accepted");
+        prop_assert!(SessionToken::parse(&token.as_str()[1..]).is_err());
+        prop_assert!(!format!("{token:?}").contains(token.as_str()), "token Debug leaked");
+    }
+
+    #[test]
+    fn pbt_password_hash_verify_invariants(password in prop::collection::vec(any::<char>(), 1..40).prop_map(|chars| chars.into_iter().collect::<String>())) {
+        announce("pbt_password_hash_verify_invariants");
+        let service = cheap_passwords();
+        let input = SecretString::from(password.clone());
+        let first = service.hash(&input).expect("hash");
+        let second = service.hash(&input).expect("hash");
+        prop_assert_ne!(&first, &second);
+        prop_assert!(service.verify_or_dummy(&input, Some(&first)));
+        prop_assert!(!service.verify_or_dummy(&SecretString::from(format!("{password}!")), Some(&first)), "perturbed password accepted");
+        prop_assert!(!service.verify_or_dummy(&input, None));
+        prop_assert!(!service.verify_or_dummy(&input, Some("invalid-phc")));
+        prop_assert!(first.starts_with("$argon2id$v=19$"));
+    }
+
+    #[test]
+    fn pbt_idempotency_key_grammar_and_digest_collision(key in valid_idempotency_key_strategy(), body in prop::collection::vec(any::<u8>(), 0..512)) {
+        announce("pbt_idempotency_key_grammar_and_digest_collision");
+        prop_assert!(IdempotencyKey::parse(&key).is_ok());
+        for invalid in ["".to_owned(), " ".to_owned(), "\n".to_owned(), "x".repeat(129)] {
+            prop_assert!(IdempotencyKey::parse(&invalid).is_err());
+        }
+        let mut other = body.clone(); other.push(0);
+        prop_assert_ne!(request_digest(&body), request_digest(&other));
+        prop_assert_eq!(request_digest(&body), request_digest(&body));
+    }
+
+    #[test]
+    fn pbt_wave0_request_unknown_field_rejection(key in "extra[a-z]{1,40}") {
+        announce("pbt_wave0_request_unknown_field_rejection");
+        let mut login = serde_json::json!({"tenant_slug":"demo","email":"user@example.com","password":"secret"});
+        let mut register = login.clone(); register["display_name"] = serde_json::json!("User");
+        let mut admin = serde_json::json!({"email":"user@example.com","password":"secret","display_name":"User"});
+        let mut tenant = serde_json::json!({"slug":"demo","name":"Demo"});
+        login[&key] = serde_json::json!(true); register[&key] = serde_json::json!(true); admin[&key] = serde_json::json!(true); tenant[&key] = serde_json::json!(true);
+        prop_assert!(serde_json::from_value::<jixia_contracts::LoginRequest>(login).is_err());
+        prop_assert!(serde_json::from_value::<jixia_contracts::RegisterRequest>(register).is_err());
+        prop_assert!(serde_json::from_value::<jixia_contracts::InitialAdmin>(admin.clone()).is_err());
+        prop_assert!(serde_json::from_value::<jixia_contracts::SystemBootstrapAdminRequest>(admin).is_err());
+        prop_assert!(serde_json::from_value::<jixia_contracts::SystemTenantCreateRequest>(tenant).is_err());
+    }
+}
+
+#[test]
+fn production_argon2_parameters_and_dummy_verification() {
+    let service = PasswordHasherService::new().expect("hasher");
+    let input = SecretString::from("production-parameter-canary");
+    let hash = service.hash(&input).expect("hash");
+    assert!(hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+    assert!(service.verify_or_dummy(&input, Some(&hash)));
+    assert!(!service.verify_or_dummy(&input, None));
+}
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use std::sync::Mutex;

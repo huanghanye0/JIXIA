@@ -1,0 +1,217 @@
+use serde_json::Value;
+use std::error::Error;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::SocketAddr;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub type TestResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+static UNIQUE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub fn unique(prefix: &str) -> String {
+    let counter = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!(
+        "{prefix}-{}-{}-{counter}",
+        std::process::id(),
+        nanos % 1_000_000_000_000
+    )
+}
+
+pub fn email(prefix: &str) -> String {
+    format!("{prefix}-{}@example.com", unique("account"))
+}
+
+#[derive(Debug)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+pub fn send(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> TestResult<HttpResponse> {
+    let mut stream = std::net::TcpStream::connect(addr)?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    let mut has_content_type = false;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-type") {
+            has_content_type = true;
+        }
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if let Some(payload) = body {
+        if !has_content_type {
+            request.push_str("Content-Type: application/json\r\n");
+        }
+        request.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
+    request.push_str("\r\n");
+    let mut bytes = request.into_bytes();
+    if let Some(payload) = body {
+        bytes.extend_from_slice(payload);
+    }
+    stream.write_all(&bytes)?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or("malformed HTTP response")?;
+    let head = std::str::from_utf8(&raw[..split])?;
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or("missing HTTP status")?;
+    let _ = lines;
+    Ok(HttpResponse {
+        status,
+        body: raw[split + 4..].to_vec(),
+    })
+}
+
+pub fn post_json(
+    addr: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+) -> TestResult<HttpResponse> {
+    let payload = serde_json::to_vec(body)?;
+    send(addr, "POST", path, headers, Some(&payload))
+}
+
+pub struct RunningServer {
+    child: Child,
+    pub addr: SocketAddr,
+    logs: Arc<Mutex<Vec<String>>>,
+    readers: Vec<JoinHandle<()>>,
+}
+
+fn spawn_reader<R: Read + Send + 'static>(
+    reader: R,
+    logs: Arc<Mutex<Vec<String>>>,
+    notify: mpsc::Sender<()>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        for line in BufReader::new(reader).lines() {
+            let Ok(line) = line else { break };
+            if let Ok(mut collected) = logs.lock() {
+                collected.push(line);
+            }
+            let _ = notify.send(());
+        }
+    })
+}
+
+fn listening_address(logs: &[String]) -> Option<SocketAddr> {
+    logs.iter().find_map(|line| {
+        if !line.contains("jixia server listening") {
+            return None;
+        }
+        let value: Value = serde_json::from_str(line).ok()?;
+        value
+            .get("fields")
+            .and_then(|fields| fields.get("address"))
+            .and_then(Value::as_str)
+            .and_then(|address| address.parse::<SocketAddr>().ok())
+    })
+}
+
+pub fn spawn_server(
+    overrides: &[(&str, &str)],
+    remove_bootstrap: bool,
+) -> TestResult<RunningServer> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_jixia-server"));
+    command
+        .env("JIXIA_SERVER_ADDR", "127.0.0.1:0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if remove_bootstrap {
+        for name in [
+            "JIXIA_BOOTSTRAP_TENANT_SLUG",
+            "JIXIA_BOOTSTRAP_ADMIN_EMAIL",
+            "JIXIA_BOOTSTRAP_ADMIN_PASSWORD",
+            "JIXIA_BOOTSTRAP_TENANT_NAME",
+            "JIXIA_BOOTSTRAP_ADMIN_DISPLAY_NAME",
+        ] {
+            command.env_remove(name);
+        }
+    }
+    for (name, value) in overrides {
+        command.env(name, value);
+    }
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take().ok_or("missing server stdout pipe")?;
+    let stderr = child.stderr.take().ok_or("missing server stderr pipe")?;
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let (notify, receiver) = mpsc::channel();
+    let readers = vec![
+        spawn_reader(stdout, Arc::clone(&logs), notify.clone()),
+        spawn_reader(stderr, Arc::clone(&logs), notify),
+    ];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let addr = loop {
+        if let Some(address) = logs
+            .lock()
+            .ok()
+            .and_then(|collected| listening_address(&collected))
+        {
+            break address;
+        }
+        if let Some(status) = child.try_wait()? {
+            for reader in readers {
+                let _ = reader.join();
+            }
+            let text = logs
+                .lock()
+                .map(|collected| collected.join("\n"))
+                .unwrap_or_default();
+            return Err(
+                format!("server exited before listening with status {status}: {text}").into(),
+            );
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("timed out waiting for server listening log".into());
+        }
+        let _ = receiver.recv_timeout(remaining.min(Duration::from_millis(50)));
+    };
+    Ok(RunningServer {
+        child,
+        addr,
+        logs,
+        readers,
+    })
+}
+
+impl RunningServer {
+    pub fn stop(mut self) -> TestResult<String> {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for reader in self.readers {
+            let _ = reader.join();
+        }
+        let text = self
+            .logs
+            .lock()
+            .map(|collected| collected.join("\n"))
+            .unwrap_or_default();
+        Ok(text)
+    }
+}

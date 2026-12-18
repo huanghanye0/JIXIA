@@ -2,7 +2,7 @@ use axum::body::Body;
 use http::Request;
 use http_body_util::BodyExt;
 use jixia_kernel::{run_migrations, DbPools};
-use jixia_server::{router, serve_with_shutdown, AppConfig};
+use jixia_server::{router, serve_with_shutdown, AppConfig, AppState};
 use std::error::Error;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
@@ -75,12 +75,13 @@ async fn run_live_probe(migrator_url: String, app_url: String) -> TestResult {
     let pools =
         Arc::new(DbPools::connect(config.main_database_url(), config.audit_database_url()).await?);
 
+    let state = AppState::new(Arc::clone(&pools), config.auth_service().await?);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let server_pools = Arc::clone(&pools);
+    let server_state = state.clone();
     let server = tokio::spawn(async move {
-        serve_with_shutdown(listener, server_pools, async move {
+        serve_with_shutdown(listener, server_state, async move {
             let _ = shutdown_rx.await;
         })
         .await
@@ -92,7 +93,7 @@ async fn run_live_probe(migrator_url: String, app_url: String) -> TestResult {
     assert_eq!(ready_status, 200);
     assert!(ready_body.contains("ready"));
 
-    let router_response = router(Arc::clone(&pools))
+    let router_response = router(state)
         .oneshot(Request::builder().uri("/healthz").body(Body::empty())?)
         .await?;
     assert_eq!(router_response.status(), http::StatusCode::OK);

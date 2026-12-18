@@ -6,7 +6,8 @@
   "scripts": {
     "gen": "node scripts/generate.mjs",
     "typecheck": "tsc --noEmit",
-    "test:differential": "tsx scripts/differential.ts"
+    "test:differential": "tsx scripts/differential.ts",
+    "test:live-differential": "tsx scripts/live_differential.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

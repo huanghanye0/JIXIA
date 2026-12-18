@@ -3,7 +3,7 @@ use jixia_contracts::{
     AuthSessionResponse, CapabilityId, Credential, CredentialId, DelegationGrant,
     DelegationGrantId, EventEnvelope, EventId, EventPayload, EventType, MembershipId, Organization,
     OrganizationId, OrganizationMembership, OutboxEvent, Permission, PermissionId, Principal,
-    PrincipalId, PrincipalRoleAssignment, ReasonCode, Resource, ResourceId, ResourceKind,
+    PrincipalId, PrincipalRoleAssignment, Problem, ReasonCode, Resource, ResourceId, ResourceKind,
     ResourceRef, ResourceScope, Role, RoleAssignmentId, RoleId, Slug, Space, SpaceConfigId,
     SpaceConfiguration, SpaceId, SpaceMembership, SpacePolicy, SpacePolicyId,
     SystemTenantCreateResponse, Tenant, TenantId, UtcTimestamp, UuidString,
@@ -105,6 +105,7 @@ pub fn validate_rust(schema: &str, value: &Value) -> bool {
         "system-tenant-create-response" => {
             serde_json::from_value::<SystemTenantCreateResponse>(value.clone()).is_ok()
         }
+        "problem" => serde_json::from_value::<Problem>(value.clone()).is_ok(),
         other => panic!("unknown schema in fixture: {other}"),
     }
 }

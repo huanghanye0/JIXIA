@@ -113,12 +113,16 @@ fn run_server_log_capture(
     log_filter: &str,
 ) -> Result<String, String> {
     let canary_app_url = with_password(&urls.app_url, canary_password);
+    let canary_system_token = format!("sys_{canary_password}_token_0123456789");
+    let canary_pepper = format!("pepper_{canary_password}_0123456789abcdef0123456789");
     let mut command = Command::new(env!("CARGO_BIN_EXE_jixia-server"));
     command
         .env("MIGRATOR_DATABASE_URL", &urls.migrator_url)
         .env("DATABASE_URL", &canary_app_url)
         .env("JIXIA_AUDIT_DATABASE_URL", &canary_app_url)
         .env("JIXIA_APP_PASSWORD", canary_password)
+        .env("JIXIA_SYSTEM_TOKEN", &canary_system_token)
+        .env("JIXIA_TOKEN_PEPPER", &canary_pepper)
         .env("JIXIA_LOG", log_filter)
         .env("JIXIA_SERVER_ADDR", "127.0.0.1:0")
         .stdout(Stdio::piped())
@@ -230,6 +234,10 @@ async fn migration_password_never_logged_in_debug_mode() {
         !captured.contains(&canary_password),
         "migration logging leaked the canary password through stdout/stderr/tracing output"
     );
+    assert!(!captured.contains(&format!("sys_{canary_password}_token_0123456789")));
+    assert!(!captured.contains(&format!(
+        "pepper_{canary_password}_0123456789abcdef0123456789"
+    )));
     assert!(
         captured.contains("\"level\":\"INFO\"") || captured.contains("\"level\":\"info\""),
         "expected JSON structured logs from the server"

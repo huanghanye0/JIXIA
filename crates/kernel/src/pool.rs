@@ -1,10 +1,14 @@
 use crate::audit::PgDeniedAuditSink;
-use crate::tenant_tx::PgTenantTx;
+use crate::tenant_tx::{PgSystemTenantTx, PgTenantTx};
 use crate::KernelError;
 use jixia_contracts::{PrincipalId, TenantId};
+use jixia_kernel_boundary::SystemContext;
 use jixia_kernel_boundary::TenantContext;
+use sqlx::postgres::PgConnectOptions;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::ConnectOptions;
 use sqlx::{PgPool, Postgres};
+use std::str::FromStr;
 use std::time::Duration;
 
 pub const MAIN_POOL_MAX_CONNECTIONS: u32 = 10;
@@ -109,6 +113,14 @@ impl DbPools {
         PgTenantTx::begin(self, context).await
     }
 
+    pub async fn begin_system_tenant_tx(
+        &self,
+        system: SystemContext,
+        tenant_id: TenantId,
+    ) -> Result<PgSystemTenantTx<'_>, KernelError> {
+        PgSystemTenantTx::begin(self, system, tenant_id).await
+    }
+
     pub fn denied_audit_sink(&self) -> PgDeniedAuditSink {
         PgDeniedAuditSink::new(self.audit_pool.clone())
     }
@@ -130,7 +142,7 @@ impl DbPools {
 }
 
 pub struct MainTx<'pool> {
-    tx: sqlx::Transaction<'pool, Postgres>,
+    pub(crate) tx: sqlx::Transaction<'pool, Postgres>,
 }
 
 impl<'pool> MainTx<'pool> {
@@ -157,7 +169,7 @@ async fn connect_pool(database_url: &str, max_connections: u32) -> Result<PgPool
     PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(ACQUIRE_TIMEOUT)
-        .connect(database_url)
+        .connect_with(PgConnectOptions::from_str(database_url)?.disable_statement_logging())
         .await
         .map_err(KernelError::from)
 }

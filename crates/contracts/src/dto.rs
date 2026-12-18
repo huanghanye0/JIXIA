@@ -168,7 +168,7 @@ pub enum TokenType {
     Bearer,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct AuthSessionResponse {
     pub access_token: String,
     pub token_type: TokenType,
@@ -176,6 +176,18 @@ pub struct AuthSessionResponse {
     pub principal: Principal,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub personal_organization: Option<Organization>,
+}
+
+impl std::fmt::Debug for AuthSessionResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthSessionResponse")
+            .field("access_token", &"[REDACTED]")
+            .field("token_type", &self.token_type)
+            .field("expires_at", &self.expires_at)
+            .field("principal", &self.principal)
+            .field("personal_organization", &self.personal_organization)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]

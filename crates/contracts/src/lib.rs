@@ -4,7 +4,12 @@ pub mod authz;
 pub mod dto;
 pub mod error;
 pub mod events;
+pub mod http_dto;
 pub mod id;
+pub use http_dto::{
+    ErrorCode, ErrorDetail, InitialAdmin, LoginRequest, Problem, RegisterRequest,
+    SystemBootstrapAdminRequest, SystemTenantCreateRequest,
+};
 pub mod primitives;
 pub mod resource;
 pub mod state;
