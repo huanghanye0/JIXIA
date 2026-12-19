@@ -1261,6 +1261,9 @@ impl BatchPdpEvaluator {
                 if context.organization_id != *organization_id {
                     return Err(KernelError::Crypto);
                 }
+                if context.status == SpaceStatus::Deleted {
+                    return Ok(true);
+                }
                 let policies = self
                     .chunk_policies
                     .get(space_id)

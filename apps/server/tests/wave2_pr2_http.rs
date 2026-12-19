@@ -2,8 +2,9 @@ mod support;
 
 use jixia_contracts::{
     AuditDecision, AuditLog, AuthSessionResponse, CursorEntity, DelegationGrant, ErrorCode,
-    KeysetCursor, ListResponse, Organization, Principal, PrincipalId, Problem, Resource, Role,
-    Space, SpacePolicy, SystemTenantCreateResponse, TenantId,
+    KeysetCursor, ListResponse, Organization, OrganizationMembership, Principal, PrincipalId,
+    Problem, Resource, Role, Space, SpaceMembership, SpacePolicy, SystemTenantCreateResponse,
+    TenantId,
 };
 use jixia_kernel::{run_migrations, DbPools};
 use jixia_server::{serve_with_shutdown, AppConfig, AppState};
@@ -2133,6 +2134,489 @@ async fn run_concurrency_deadlocks(addr: SocketAddr) -> TestResult<()> {
     } else {
         println!("W2PR2_DEADLOCK_SOURCE container_logs unavailable");
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave2_pr2_http_membership_transition_regressions() -> TestResult<()> {
+    if !configured() {
+        return Ok(());
+    }
+    let server = start_server().await?;
+    let addr = server.addr;
+    let outcome = run_membership_transition_regressions(addr).await;
+    server.stop().await;
+    outcome
+}
+
+async fn invite_space_membership(
+    addr: SocketAddr,
+    token: &str,
+    space_external: &str,
+    principal_external: &str,
+) -> TestResult<SpaceMembership> {
+    let response = request(
+        addr,
+        "POST",
+        &format!("/api/v1/spaces/{space_external}/memberships"),
+        Some(token),
+        Some(&ascii_key("w2pr2-invite-space")),
+        Some(&json!({"principal_id": principal_external})),
+    )
+    .await?;
+    response.assert_status(201);
+    Ok(response.parse())
+}
+
+async fn invite_organization_membership(
+    addr: SocketAddr,
+    token: &str,
+    organization_external: &str,
+    principal_external: &str,
+) -> TestResult<OrganizationMembership> {
+    let response = request(
+        addr,
+        "POST",
+        &format!("/api/v1/organizations/{organization_external}/memberships"),
+        Some(token),
+        Some(&ascii_key("w2pr2-invite-org")),
+        Some(&json!({
+            "principal_id": principal_external,
+            "member_role": "member",
+        })),
+    )
+    .await?;
+    response.assert_status(201);
+    Ok(response.parse())
+}
+
+async fn run_membership_transition_regressions(addr: SocketAddr) -> TestResult<()> {
+    // B-1: non-self membership transition denial keeps the real PDP reason and
+    // the delegator attribution instead of synthesizing a legacy guard reason.
+    let tag = unique("b1fix");
+    let tenant = create_tenant_session(addr, &tag).await?;
+    let admin = tenant.token.clone();
+    let tenant_external = tenant.tenant_id.to_external();
+    let admin_id = PrincipalId::parse(&tenant.admin_id)?;
+    let (delegated_mgr, delegated_token) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "Delegated Membership Manager",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (target, _) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "Membership Target",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (outsider, outsider_token) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "Organization Outsider",
+        USER_PASSWORD,
+    )
+    .await?;
+    let org = create_org(addr, &admin, "b1fix").await?;
+    let org_external = org.id.to_external();
+    let space = create_space(addr, &admin, &org_external, "private", "B1 Fix Space").await?;
+    let space_external = space.id.to_external();
+    create_delegation_grant(
+        addr,
+        &admin,
+        &json!({
+            "delegator_principal_id": tenant.admin_id,
+            "delegate_principal_id": delegated_mgr.id.to_external(),
+            "capabilities": ["space.member.manage", "membership.organization.manage"],
+            "max_depth": 1,
+            "expires_at": "2035-01-01T00:00:00Z"
+        }),
+    )
+    .await?;
+    let space_membership =
+        invite_space_membership(addr, &admin, &space_external, &target.id.to_external()).await?;
+    create_policy(
+        addr,
+        &admin,
+        &space_external,
+        &json!({
+            "effect": "deny",
+            "principal_id": delegated_mgr.id.to_external(),
+            "principal_kind": "human",
+            "capability_id": "space.member.manage",
+        }),
+    )
+    .await?;
+    let delegated_space_transition = request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/spaces/{space_external}/memberships/{}/transitions",
+            space_membership.id.to_external()
+        ),
+        Some(&delegated_token),
+        Some(&ascii_key("w2pr2-b1-delegated-denied")),
+        Some(&json!({"to_status": "active"})),
+    )
+    .await?;
+    delegated_space_transition.assert_problem(403, ErrorCode::Forbidden);
+    let audits = fetch_all_audit_logs(addr, &admin).await?;
+    assert!(
+        audits.iter().any(|entry| {
+            entry.action == "space_membership.transition"
+                && entry.decision == AuditDecision::Deny
+                && entry.actor_principal_id == Some(delegated_mgr.id)
+                && entry.reason_code.as_str() == "authz.explicit_deny"
+                && entry.delegated_by_principal_id == Some(admin_id)
+        }),
+        "space membership deny must preserve explicit_deny and delegated_by_principal_id"
+    );
+    assert_eq!(
+        fixture_audit_decision_count(
+            &tenant_external,
+            &delegated_mgr.id.to_external(),
+            "space_membership.transition",
+            "deny"
+        )?,
+        1
+    );
+
+    let org_membership =
+        invite_organization_membership(addr, &admin, &org_external, &target.id.to_external())
+            .await?;
+    let org_outsider_transition = request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/organizations/{org_external}/memberships/{}/transitions",
+            org_membership.id.to_external()
+        ),
+        Some(&outsider_token),
+        Some(&ascii_key("w2pr2-b1-org-outsider")),
+        Some(&json!({"to_status": "active"})),
+    )
+    .await?;
+    org_outsider_transition.assert_problem(403, ErrorCode::Forbidden);
+    let audits = fetch_all_audit_logs(addr, &admin).await?;
+    assert!(
+        audits.iter().any(|entry| {
+            entry.action == "organization_membership.transition"
+                && entry.decision == AuditDecision::Deny
+                && entry.actor_principal_id == Some(outsider.id)
+                && entry.reason_code.as_str() == "authz.capability_not_granted"
+                && entry.delegated_by_principal_id.is_none()
+        }),
+        "organization membership deny must preserve the PDP capability_not_granted reason"
+    );
+    assert_eq!(
+        fixture_audit_decision_count(
+            &tenant_external,
+            &outsider.id.to_external(),
+            "organization_membership.transition",
+            "deny"
+        )?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave2_pr2_http_self_transition_approval_flood_regression() -> TestResult<()> {
+    if !configured() {
+        return Ok(());
+    }
+    let server = start_server().await?;
+    let addr = server.addr;
+    let outcome = run_self_transition_approval_flood_regression(addr).await;
+    server.stop().await;
+    outcome
+}
+
+async fn run_self_transition_approval_flood_regression(addr: SocketAddr) -> TestResult<()> {
+    // B-2: illegal self transitions must be denied before evaluating self
+    // management so they never create approval requests, while legal self
+    // transitions and idempotent replays keep working.
+    let tag2 = unique("b2fix");
+    let tenant2 = create_tenant_session(addr, &tag2).await?;
+    let admin2 = tenant2.token.clone();
+    let tenant2_external = tenant2.tenant_id.to_external();
+    let permission = request(
+        addr,
+        "POST",
+        "/api/v1/permissions",
+        Some(&admin2),
+        Some(&ascii_key("w2pr2-self-permission")),
+        Some(&json!({
+            "capability_id": "principal.self.manage",
+            "risk_level": "high",
+            "description": "Self management high risk regression permission",
+        })),
+    )
+    .await?;
+    permission.assert_status(201);
+    let (self_human, self_human_token) = create_principal_with_password(
+        addr,
+        &admin2,
+        &tenant2.slug,
+        "human",
+        "Self Transition Human",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (self_agent, self_agent_token) = create_principal_with_password(
+        addr,
+        &admin2,
+        &tenant2.slug,
+        "agent",
+        "Self Transition Agent",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (replay_user, replay_token) = create_principal_with_password(
+        addr,
+        &admin2,
+        &tenant2.slug,
+        "human",
+        "Self Replay Positive",
+        USER_PASSWORD,
+    )
+    .await?;
+    let org2 = create_org(addr, &admin2, "b2fix").await?;
+    let org2_external = org2.id.to_external();
+    let policy_space = create_space(
+        addr,
+        &admin2,
+        &org2_external,
+        "private",
+        "Self Policy Space",
+    )
+    .await?;
+    let policy_space_external = policy_space.id.to_external();
+    create_policy(
+        addr,
+        &admin2,
+        &policy_space_external,
+        &json!({
+            "effect": "require_approval",
+            "capability_id": "principal.self.manage",
+        }),
+    )
+    .await?;
+    let human_membership = invite_space_membership(
+        addr,
+        &admin2,
+        &policy_space_external,
+        &self_human.id.to_external(),
+    )
+    .await?;
+    let human_approvals_before =
+        fixture_approval_count(&tenant2_external, &self_human.id.to_external(), "pending")?;
+    let illegal_human = request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/spaces/{policy_space_external}/memberships/{}/transitions",
+            human_membership.id.to_external()
+        ),
+        Some(&self_human_token),
+        Some(&ascii_key("w2pr2-b2-illegal-human")),
+        Some(&json!({"to_status": "revoked"})),
+    )
+    .await?;
+    let problem = illegal_human.assert_problem(403, ErrorCode::Forbidden);
+    assert!(
+        !problem
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("approval required:"),
+        "illegal self transition must not surface an approval request"
+    );
+    let human_approvals_after =
+        fixture_approval_count(&tenant2_external, &self_human.id.to_external(), "pending")?;
+    assert_eq!(
+        human_approvals_after, human_approvals_before,
+        "illegal self transition must not create approval requests"
+    );
+    let audits = fetch_all_audit_logs(addr, &admin2).await?;
+    assert!(audits.iter().any(|entry| {
+        entry.action == "space_membership.transition"
+            && entry.decision == AuditDecision::Deny
+            && entry.actor_principal_id == Some(self_human.id)
+    }));
+    assert!(!audits.iter().any(|entry| {
+        entry.action == "space_membership.transition"
+            && entry.decision == AuditDecision::RequireApproval
+            && entry.actor_principal_id == Some(self_human.id)
+    }));
+
+    let legal_human = request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/spaces/{policy_space_external}/memberships/{}/transitions",
+            human_membership.id.to_external()
+        ),
+        Some(&self_human_token),
+        Some(&ascii_key("w2pr2-b2-legal-human")),
+        Some(&json!({"to_status": "active"})),
+    )
+    .await?;
+    let legal_problem = legal_human.assert_problem(403, ErrorCode::Forbidden);
+    assert!(
+        legal_problem
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.starts_with("approval required: apr_")),
+        "explicit require_approval policy must still cover legal self transitions"
+    );
+    let human_approvals_after_legal =
+        fixture_approval_count(&tenant2_external, &self_human.id.to_external(), "pending")?;
+    assert_eq!(human_approvals_after_legal, human_approvals_after + 1);
+
+    let agent_space =
+        create_space(addr, &admin2, &org2_external, "private", "Self Agent Space").await?;
+    let agent_space_external = agent_space.id.to_external();
+    let agent_membership = invite_space_membership(
+        addr,
+        &admin2,
+        &agent_space_external,
+        &self_agent.id.to_external(),
+    )
+    .await?;
+    let agent_approvals_before =
+        fixture_approval_count(&tenant2_external, &self_agent.id.to_external(), "pending")?;
+    let illegal_agent = request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/spaces/{agent_space_external}/memberships/{}/transitions",
+            agent_membership.id.to_external()
+        ),
+        Some(&self_agent_token),
+        Some(&ascii_key("w2pr2-b2-illegal-agent")),
+        Some(&json!({"to_status": "suspended"})),
+    )
+    .await?;
+    let problem = illegal_agent.assert_problem(403, ErrorCode::Forbidden);
+    assert!(
+        !problem
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("approval required:"),
+        "illegal agent self transition must not surface an approval request"
+    );
+    let agent_approvals_after =
+        fixture_approval_count(&tenant2_external, &self_agent.id.to_external(), "pending")?;
+    assert_eq!(
+        agent_approvals_after, agent_approvals_before,
+        "illegal agent self transition must not create approval requests"
+    );
+    assert_eq!(
+        fixture_audit_decision_count(
+            &tenant2_external,
+            &self_agent.id.to_external(),
+            "space_membership.transition",
+            "deny"
+        )?,
+        1
+    );
+
+    let positive_space = create_space(
+        addr,
+        &admin2,
+        &org2_external,
+        "private",
+        "Self Positive Space",
+    )
+    .await?;
+    let positive_space_external = positive_space.id.to_external();
+    let positive_membership = invite_space_membership(
+        addr,
+        &admin2,
+        &positive_space_external,
+        &replay_user.id.to_external(),
+    )
+    .await?;
+    let accept_key = ascii_key("w2pr2-b2-accept");
+    let accept = request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/spaces/{positive_space_external}/memberships/{}/transitions",
+            positive_membership.id.to_external()
+        ),
+        Some(&replay_token),
+        Some(&accept_key),
+        Some(&json!({"to_status": "active"})),
+    )
+    .await?;
+    accept.assert_status(200);
+    assert_eq!(
+        accept.parse::<SpaceMembership>().status,
+        jixia_contracts::MembershipStatus::Active
+    );
+    let accept_replay = request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/spaces/{positive_space_external}/memberships/{}/transitions",
+            positive_membership.id.to_external()
+        ),
+        Some(&replay_token),
+        Some(&accept_key),
+        Some(&json!({"to_status": "active"})),
+    )
+    .await?;
+    accept_replay.assert_status(200);
+    assert_eq!(
+        accept_replay.parse::<SpaceMembership>().status,
+        jixia_contracts::MembershipStatus::Active
+    );
+    let leave_key = ascii_key("w2pr2-b2-leave");
+    let leave = request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/spaces/{positive_space_external}/memberships/{}/transitions",
+            positive_membership.id.to_external()
+        ),
+        Some(&replay_token),
+        Some(&leave_key),
+        Some(&json!({"to_status": "left"})),
+    )
+    .await?;
+    leave.assert_status(200);
+    assert_eq!(
+        leave.parse::<SpaceMembership>().status,
+        jixia_contracts::MembershipStatus::Left
+    );
+    let leave_replay = request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/spaces/{positive_space_external}/memberships/{}/transitions",
+            positive_membership.id.to_external()
+        ),
+        Some(&replay_token),
+        Some(&leave_key),
+        Some(&json!({"to_status": "left"})),
+    )
+    .await?;
+    leave_replay.assert_status(200);
+    assert_eq!(
+        leave_replay.parse::<SpaceMembership>().status,
+        jixia_contracts::MembershipStatus::Left
+    );
     Ok(())
 }
 

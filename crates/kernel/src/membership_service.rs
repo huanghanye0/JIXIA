@@ -19,10 +19,11 @@ use crate::{DbPools, KernelError};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
     CursorEntity, Decision, EntityType, ErrorCode, EventOperation, KeysetCursor, ListResponse,
-    MemberRole, MembershipId, OrganizationId, OrganizationKind, OrganizationMembership,
-    OrganizationMembershipCreateRequest, OrganizationMembershipUpdateRequest, OrganizationStatus,
-    PageLimit, PrincipalId, PrincipalStatus, ResourceScope, SpaceId, SpaceMembership,
-    SpaceMembershipCreateRequest, SpaceStatus, StateTransitionRequest, TenantId, UtcTimestamp,
+    MemberRole, MembershipId, MembershipStatus, OrganizationId, OrganizationKind,
+    OrganizationMembership, OrganizationMembershipCreateRequest,
+    OrganizationMembershipUpdateRequest, OrganizationStatus, PageLimit, PrincipalId,
+    PrincipalStatus, ResourceScope, SpaceId, SpaceMembership, SpaceMembershipCreateRequest,
+    SpaceStatus, StateTransitionRequest, TenantId, UtcTimestamp,
 };
 use jixia_domain_authz::catalog::{
     MEMBERSHIP_ORGANIZATION_MANAGE, MEMBERSHIP_ORGANIZATION_READ, PRINCIPAL_SELF_MANAGE,
@@ -79,6 +80,31 @@ fn rejection_error<T>(result: Result<T, KernelError>) -> KernelError {
         Err(error) => error,
         Ok(_) => KernelError::Crypto,
     }
+}
+
+fn self_transition_live_allowed(
+    from_status: MembershipStatus,
+    to_status: MembershipStatus,
+) -> bool {
+    matches!(
+        (from_status, to_status),
+        (MembershipStatus::Invited, MembershipStatus::Active)
+            | (MembershipStatus::Active, MembershipStatus::Left)
+            | (MembershipStatus::Suspended, MembershipStatus::Left)
+    )
+}
+
+fn self_transition_replay_candidate(
+    from_status: MembershipStatus,
+    to_status: MembershipStatus,
+    has_idempotency_key: bool,
+) -> bool {
+    has_idempotency_key
+        && matches!(
+            (from_status, to_status),
+            (MembershipStatus::Active, MembershipStatus::Active)
+                | (MembershipStatus::Left, MembershipStatus::Left)
+        )
 }
 
 async fn deny_membership_transition(
@@ -621,6 +647,10 @@ pub async fn transition_organization_membership(
     let is_self = actor == existing.principal_id;
     let is_personal_owner = organization.organization_kind == OrganizationKind::Personal
         && organization.owner_principal_id == Some(existing.principal_id);
+    let replay_only_self = !matches!(&manage_eval.decision, Decision::Allow)
+        && is_self
+        && !self_transition_live_allowed(existing.status, to_status)
+        && self_transition_replay_candidate(existing.status, to_status, idempotency.is_some());
     if matches!(&manage_eval.decision, Decision::RequireApproval) {
         let eval_context = PepEvaluationContext {
             actor_principal_id: actor,
@@ -639,6 +669,22 @@ pub async fn transition_organization_membership(
         manage_eval.delegated_by_principal_id
     } else {
         if !is_self {
+            let eval_context = PepEvaluationContext {
+                actor_principal_id: actor,
+                capability_id: &manage_capability,
+                action: "organization_membership.transition",
+                resource_kind: "organization_membership",
+                resource_id: Some(existing.id.as_uuid()),
+                scope: &transition_scope,
+            };
+            return Err(rejection_error(
+                resolve_pep_evaluation(pools, tx, &eval_context, manage_eval).await,
+            ));
+        }
+        let live_allowed = self_transition_live_allowed(existing.status, to_status);
+        let replay_candidate =
+            self_transition_replay_candidate(existing.status, to_status, idempotency.is_some());
+        if !(live_allowed || replay_candidate) {
             return Err(deny_membership_transition(
                 pools,
                 tx,
@@ -661,6 +707,20 @@ pub async fn transition_organization_membership(
         .await?;
         let self_allowed = matches!(&self_eval.decision, Decision::Allow);
         if !self_allowed {
+            if replay_candidate
+                && !live_allowed
+                && matches!(&self_eval.decision, Decision::RequireApproval)
+            {
+                return Err(deny_membership_transition(
+                    pools,
+                    tx,
+                    actor,
+                    "organization_membership.transition",
+                    "organization_membership",
+                    existing.id,
+                )
+                .await?);
+            }
             let eval_context = PepEvaluationContext {
                 actor_principal_id: actor,
                 capability_id: &self_capability,
@@ -690,7 +750,19 @@ pub async fn transition_organization_membership(
             tx.commit().await?;
             return Ok(membership);
         }
-        Ok(None) => {}
+        Ok(None) => {
+            if replay_only_self {
+                return Err(deny_membership_transition(
+                    pools,
+                    tx,
+                    actor,
+                    "organization_membership.transition",
+                    "organization_membership",
+                    existing.id,
+                )
+                .await?);
+            }
+        }
         Err(error) => {
             if !is_manager
                 && matches!(
@@ -1071,6 +1143,10 @@ pub async fn transition_space_membership(
     )
     .await?;
     let is_self = actor == existing.principal_id;
+    let replay_only_self = !matches!(&manage_eval.decision, Decision::Allow)
+        && is_self
+        && !self_transition_live_allowed(existing.status, to_status)
+        && self_transition_replay_candidate(existing.status, to_status, idempotency.is_some());
     if matches!(&manage_eval.decision, Decision::RequireApproval) {
         let eval_context = PepEvaluationContext {
             actor_principal_id: actor,
@@ -1089,6 +1165,22 @@ pub async fn transition_space_membership(
         manage_eval.delegated_by_principal_id
     } else {
         if !is_self {
+            let eval_context = PepEvaluationContext {
+                actor_principal_id: actor,
+                capability_id: &manage_capability,
+                action: "space_membership.transition",
+                resource_kind: "space_membership",
+                resource_id: Some(existing.id.as_uuid()),
+                scope: &transition_scope,
+            };
+            return Err(rejection_error(
+                resolve_pep_evaluation(pools, tx, &eval_context, manage_eval).await,
+            ));
+        }
+        let live_allowed = self_transition_live_allowed(existing.status, to_status);
+        let replay_candidate =
+            self_transition_replay_candidate(existing.status, to_status, idempotency.is_some());
+        if !(live_allowed || replay_candidate) {
             return Err(deny_membership_transition(
                 pools,
                 tx,
@@ -1111,6 +1203,20 @@ pub async fn transition_space_membership(
         .await?;
         let self_allowed = matches!(&self_eval.decision, Decision::Allow);
         if !self_allowed {
+            if replay_candidate
+                && !live_allowed
+                && matches!(&self_eval.decision, Decision::RequireApproval)
+            {
+                return Err(deny_membership_transition(
+                    pools,
+                    tx,
+                    actor,
+                    "space_membership.transition",
+                    "space_membership",
+                    existing.id,
+                )
+                .await?);
+            }
             let eval_context = PepEvaluationContext {
                 actor_principal_id: actor,
                 capability_id: &self_capability,
@@ -1140,7 +1246,19 @@ pub async fn transition_space_membership(
             tx.commit().await?;
             return Ok(membership);
         }
-        Ok(None) => {}
+        Ok(None) => {
+            if replay_only_self {
+                return Err(deny_membership_transition(
+                    pools,
+                    tx,
+                    actor,
+                    "space_membership.transition",
+                    "space_membership",
+                    existing.id,
+                )
+                .await?);
+            }
+        }
         Err(error) => {
             if !is_manager
                 && matches!(
