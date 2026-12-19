@@ -3838,3 +3838,860 @@ fn run_debug_secret_canary() -> TestResult<()> {
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave1_concurrency_credential_create_vs_revoke() {
+    if !configured() {
+        return;
+    }
+    let server = start_server().await.expect("start live HTTP server");
+    let addr = server.addr;
+    let outcome = run_credential_create_vs_revoke_race(addr).await;
+    server.stop().await;
+    if let Err(error) = outcome {
+        panic!("wave1 credential create-vs-revoke race failed: {error}");
+    }
+}
+
+async fn run_credential_create_vs_revoke_race(addr: SocketAddr) -> TestResult<()> {
+    let slug = unique("wave1-race-cred");
+    let admin_email = email("wave1-race-admin");
+    let created =
+        create_tenant_with_admin(addr, &slug, "Credential Race Tenant", &admin_email).await?;
+    let tenant_external = created.tenant.id.to_external();
+    let login_response = login(addr, &slug, &admin_email, ADMIN_PASSWORD).await?;
+    login_response.assert_status(200);
+    let session: AuthSessionResponse = login_response.parse();
+    let token = session.access_token;
+    let pairs = 4usize;
+    let mut principals = Vec::with_capacity(pairs);
+    for index in 0..pairs {
+        let response = create_principal(
+            addr,
+            &token,
+            &json!({"kind": "agent", "display_name": format!("Race Agent {index}")}),
+            None,
+        )
+        .await?;
+        response.assert_status(201);
+        let principal: Principal = response.parse();
+        principals.push(principal);
+    }
+    let barrier = Arc::new(tokio::sync::Barrier::new(pairs * 2));
+    let mut tasks = Vec::with_capacity(pairs);
+    for (index, principal) in principals.into_iter().enumerate() {
+        let principal_external = principal.id.to_external();
+        let create_token = token.clone();
+        let create_barrier = Arc::clone(&barrier);
+        let transition_token = token.clone();
+        let transition_barrier = Arc::clone(&barrier);
+        let create_path = format!("/api/v1/principals/{principal_external}/credentials");
+        let transition_path = format!("/api/v1/principals/{principal_external}/transitions");
+        let secret = format!("Race-Secret-{index}-{}", unique("secret"));
+        let create_task = tokio::spawn(async move {
+            create_barrier.wait().await;
+            request(
+                addr,
+                "POST",
+                &create_path,
+                Some(create_token.as_str()),
+                None,
+                Some(&json!({"credential_kind": "api_token", "secret": secret})),
+            )
+            .await
+        });
+        let transition_task = tokio::spawn(async move {
+            transition_barrier.wait().await;
+            transition(addr, &transition_token, &transition_path, "revoked", None).await
+        });
+        tasks.push((principal.id, create_task, transition_task));
+    }
+    for (principal_id, create_task, transition_task) in tasks {
+        let create_response = create_task.await??;
+        let transition_response = transition_task.await??;
+        transition_response.assert_status(200);
+        assert_eq!(transition_response.json()["status"], "revoked");
+        match create_response.status {
+            201 => {}
+            409 => {
+                create_response.assert_problem(409, ErrorCode::Conflict);
+            }
+            other => {
+                return Err(format!(
+                    "unexpected credential race create status {other}: {}",
+                    create_response.text()
+                )
+                .into())
+            }
+        }
+        fixture(&[
+            "verify-active-credential-count",
+            &tenant_external,
+            &principal_id.to_external(),
+            "0",
+        ])?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave1_concurrency_terminal_transitions() {
+    if !configured() {
+        return;
+    }
+    let server = start_server().await.expect("start live HTTP server");
+    let addr = server.addr;
+    let outcome = run_terminal_transition_races(addr).await;
+    server.stop().await;
+    if let Err(error) = outcome {
+        panic!("wave1 terminal transition race failed: {error}");
+    }
+}
+
+async fn race_post(
+    addr: SocketAddr,
+    token: &str,
+    path: &str,
+    body: Option<Value>,
+    workers: usize,
+) -> TestResult<Vec<HttpResponse>> {
+    let barrier = Arc::new(Barrier::new(workers));
+    let payload = body.as_ref().map(serde_json::to_vec).transpose()?;
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let barrier = Arc::clone(&barrier);
+        let token = token.to_owned();
+        let path = path.to_owned();
+        let payload = payload.clone();
+        handles.push(std::thread::spawn(move || -> TestResult<HttpResponse> {
+            let authorization = format!("Bearer {token}");
+            barrier.wait();
+            send_sync(
+                addr,
+                "POST",
+                &path,
+                &[
+                    ("Authorization", authorization.as_str()),
+                    ("Content-Type", "application/json"),
+                ],
+                payload.as_deref(),
+            )
+        }));
+    }
+    let mut responses = Vec::with_capacity(workers);
+    for handle in handles {
+        responses.push(handle.join().map_err(|_| "race worker panicked")??);
+    }
+    Ok(responses)
+}
+
+fn assert_terminal_race(responses: &[HttpResponse], expected_status: &str) -> TestResult<()> {
+    let mut successes = 0usize;
+    let mut conflicts = 0usize;
+    for response in responses {
+        match response.status {
+            200 => {
+                assert_eq!(response.json()["status"], expected_status);
+                successes += 1;
+            }
+            409 => {
+                response.assert_problem(409, ErrorCode::InvalidStateTransition);
+                conflicts += 1;
+            }
+            other => {
+                return Err(format!(
+                    "unexpected terminal race status {other}: {}",
+                    response.text()
+                )
+                .into())
+            }
+        }
+    }
+    if successes != 1 || conflicts != responses.len() - 1 {
+        return Err(format!(
+            "terminal race must produce exactly 1x200 and {}x409, found {successes}x200 and {conflicts}x409",
+            responses.len() - 1
+        )
+        .into());
+    }
+    Ok(())
+}
+
+async fn run_terminal_transition_races(addr: SocketAddr) -> TestResult<()> {
+    let slug = unique("wave1-race-terminal");
+    let admin_email = email("wave1-race-terminal-admin");
+    let created =
+        create_tenant_with_admin(addr, &slug, "Terminal Race Tenant", &admin_email).await?;
+    let tenant_external = created.tenant.id.to_external();
+    let login_response = login(addr, &slug, &admin_email, ADMIN_PASSWORD).await?;
+    login_response.assert_status(200);
+    let session: AuthSessionResponse = login_response.parse();
+    let token = session.access_token;
+    let workers = 16usize;
+
+    let org = create_org(addr, &token, &unique("race-org"), "Race Org", None).await?;
+    let org_external = org.id.to_external();
+    let org_responses = race_post(
+        addr,
+        &token,
+        &format!("/api/v1/organizations/{org_external}/transitions"),
+        Some(json!({"to_status": "archived"})),
+        workers,
+    )
+    .await?;
+    assert_terminal_race(&org_responses, "archived")?;
+    fixture(&[
+        "verify-entity-version",
+        &tenant_external,
+        "organization",
+        &org_external,
+        "2",
+    ])?;
+    fixture(&[
+        "verify-event-count",
+        &tenant_external,
+        "organization.transitioned",
+        &org_external,
+        "1",
+    ])?;
+
+    let principal_response = create_principal(
+        addr,
+        &token,
+        &json!({"kind": "agent", "display_name": "Race Revoke Agent"}),
+        None,
+    )
+    .await?;
+    principal_response.assert_status(201);
+    let principal: Principal = principal_response.parse();
+    let principal_external = principal.id.to_external();
+    let principal_responses = race_post(
+        addr,
+        &token,
+        &format!("/api/v1/principals/{principal_external}/transitions"),
+        Some(json!({"to_status": "revoked"})),
+        workers,
+    )
+    .await?;
+    assert_terminal_race(&principal_responses, "revoked")?;
+    fixture(&[
+        "verify-entity-version",
+        &tenant_external,
+        "principal",
+        &principal_external,
+        "2",
+    ])?;
+    fixture(&[
+        "verify-event-count",
+        &tenant_external,
+        "principal.transitioned",
+        &principal_external,
+        "1",
+    ])?;
+
+    let space_org = create_org(
+        addr,
+        &token,
+        &unique("race-space-org"),
+        "Race Space Org",
+        None,
+    )
+    .await?;
+    let space_response = create_space(
+        addr,
+        &token,
+        space_org.id,
+        &unique("race-space-slug"),
+        "Race Space",
+        "private",
+        None,
+    )
+    .await?;
+    space_response.assert_status(201);
+    let space: Space = space_response.parse();
+    let space_external = space.id.to_external();
+    let space_responses = race_post(
+        addr,
+        &token,
+        &format!("/api/v1/spaces/{space_external}/transitions"),
+        Some(json!({"to_status": "deleted"})),
+        workers,
+    )
+    .await?;
+    assert_terminal_race(&space_responses, "deleted")?;
+    fixture(&[
+        "verify-entity-version",
+        &tenant_external,
+        "space",
+        &space_external,
+        "2",
+    ])?;
+    fixture(&[
+        "verify-event-count",
+        &tenant_external,
+        "space.transitioned",
+        &space_external,
+        "1",
+    ])?;
+
+    let credential_principal_response = create_principal(
+        addr,
+        &token,
+        &json!({"kind": "agent", "display_name": "Race Credential Agent"}),
+        None,
+    )
+    .await?;
+    credential_principal_response.assert_status(201);
+    let credential_principal: Principal = credential_principal_response.parse();
+    let credential_principal_external = credential_principal.id.to_external();
+    let credential_response = create_credential(
+        addr,
+        &token,
+        &credential_principal_external,
+        &json!({"credential_kind": "api_token", "secret": format!("race-cred-{}", unique("secret"))}),
+        None,
+    )
+    .await?;
+    credential_response.assert_status(201);
+    let credential: Credential = credential_response.parse();
+    let credential_external = credential.id.to_external();
+    let credential_responses = race_post(
+        addr,
+        &token,
+        &format!(
+            "/api/v1/principals/{credential_principal_external}/credentials/{credential_external}/revoke"
+        ),
+        None,
+        workers,
+    )
+    .await?;
+    assert_terminal_race(&credential_responses, "revoked")?;
+    fixture(&[
+        "verify-entity-version",
+        &tenant_external,
+        "credential",
+        &credential_external,
+        "2",
+    ])?;
+    fixture(&[
+        "verify-event-count",
+        &tenant_external,
+        "credential.revoked",
+        &credential_external,
+        "1",
+    ])?;
+    Ok(())
+}
+
+struct RaceRequest {
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+}
+
+async fn race_mixed(
+    addr: SocketAddr,
+    token: &str,
+    requests: Vec<RaceRequest>,
+) -> TestResult<Vec<HttpResponse>> {
+    let barrier = Arc::new(Barrier::new(requests.len()));
+    let mut handles = Vec::with_capacity(requests.len());
+    for request_spec in requests {
+        let barrier = Arc::clone(&barrier);
+        let token = token.to_owned();
+        let method = request_spec.method;
+        let path = request_spec.path;
+        let payload = request_spec
+            .body
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()?;
+        handles.push(std::thread::spawn(move || -> TestResult<HttpResponse> {
+            let authorization = format!("Bearer {token}");
+            barrier.wait();
+            send_sync(
+                addr,
+                method,
+                &path,
+                &[
+                    ("Authorization", authorization.as_str()),
+                    ("Content-Type", "application/json"),
+                ],
+                payload.as_deref(),
+            )
+        }));
+    }
+    let mut responses = Vec::with_capacity(handles.len());
+    for handle in handles {
+        responses.push(handle.join().map_err(|_| "mixed race worker panicked")??);
+    }
+    Ok(responses)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave1_state_gate_guards_regression() {
+    if !configured() {
+        return;
+    }
+    let server = start_server().await.expect("start live HTTP server");
+    let addr = server.addr;
+    let outcome = run_state_gate_guards_regression(addr).await;
+    server.stop().await;
+    if let Err(error) = outcome {
+        panic!("wave1 state gate guards regression failed: {error}");
+    }
+}
+
+fn assert_update_race_response(response: &HttpResponse, expected_mutable: &str) -> TestResult<()> {
+    match response.status {
+        200 => {
+            assert_eq!(
+                response.json()["status"],
+                expected_mutable,
+                "concurrent metadata update returned 200 with terminal status: {}",
+                response.text()
+            );
+        }
+        409 => {
+            response.assert_problem(409, ErrorCode::Conflict);
+        }
+        404 => {
+            response.assert_problem(404, ErrorCode::NotFound);
+        }
+        other => {
+            return Err(format!(
+                "unexpected concurrent metadata update status {other}: {}",
+                response.text()
+            )
+            .into())
+        }
+    }
+    Ok(())
+}
+
+async fn run_state_gate_guards_regression(addr: SocketAddr) -> TestResult<()> {
+    let slug = unique("wave1-guards");
+    let admin_email = email("wave1-guards-admin");
+    let created = create_tenant_with_admin(addr, &slug, "State Guard Tenant", &admin_email).await?;
+    let login_response = login(addr, &slug, &admin_email, ADMIN_PASSWORD).await?;
+    login_response.assert_status(200);
+    let session: AuthSessionResponse = login_response.parse();
+    let token = session.access_token;
+
+    // Sequential parent/status guard paths.
+    let archived_org = create_org(
+        addr,
+        &token,
+        &unique("guard-arch-org"),
+        "Guard Archived Org",
+        None,
+    )
+    .await?;
+    let archived_org_external = archived_org.id.to_external();
+    let archive_response = transition(
+        addr,
+        &token,
+        &format!("/api/v1/organizations/{archived_org_external}/transitions"),
+        "archived",
+        None,
+    )
+    .await?;
+    archive_response.assert_status(200);
+    let create_in_archived_org = create_space(
+        addr,
+        &token,
+        archived_org.id,
+        &unique("guard-arch-space"),
+        "Guard Archived Org Space",
+        "private",
+        None,
+    )
+    .await?;
+    create_in_archived_org.assert_problem(409, ErrorCode::Conflict);
+    let patch_archived_org = request(
+        addr,
+        "PATCH",
+        &format!("/api/v1/organizations/{archived_org_external}"),
+        Some(&token),
+        None,
+        Some(&json!({"name": "Guard Archived Org Update"})),
+    )
+    .await?;
+    patch_archived_org.assert_problem(409, ErrorCode::Conflict);
+
+    let revoked_principal_response = create_principal(
+        addr,
+        &token,
+        &json!({"kind": "agent", "display_name": "Guard Revoked Principal"}),
+        None,
+    )
+    .await?;
+    revoked_principal_response.assert_status(201);
+    let revoked_principal: Principal = revoked_principal_response.parse();
+    let revoked_principal_external = revoked_principal.id.to_external();
+    let revoke_response = transition(
+        addr,
+        &token,
+        &format!("/api/v1/principals/{revoked_principal_external}/transitions"),
+        "revoked",
+        None,
+    )
+    .await?;
+    revoke_response.assert_status(200);
+    let patch_revoked_principal = request(
+        addr,
+        "PATCH",
+        &format!("/api/v1/principals/{revoked_principal_external}"),
+        Some(&token),
+        None,
+        Some(&json!({"display_name": "Guard Revoked Principal Update"})),
+    )
+    .await?;
+    patch_revoked_principal.assert_problem(409, ErrorCode::Conflict);
+
+    let guard_org = create_org(
+        addr,
+        &token,
+        &unique("guard-space-org"),
+        "Guard Space Org",
+        None,
+    )
+    .await?;
+    let guard_space_response = create_space(
+        addr,
+        &token,
+        guard_org.id,
+        &unique("guard-space"),
+        "Guard Space",
+        "private",
+        None,
+    )
+    .await?;
+    guard_space_response.assert_status(201);
+    let guard_space: Space = guard_space_response.parse();
+    let guard_space_external = guard_space.id.to_external();
+    let guard_policy_response = request(
+        addr,
+        "POST",
+        &format!("/api/v1/spaces/{guard_space_external}/policies"),
+        Some(&token),
+        None,
+        Some(&json!({"effect": "allow", "capability_id": "space.content.read"})),
+    )
+    .await?;
+    guard_policy_response.assert_status(201);
+    let guard_policy: SpacePolicy = guard_policy_response.parse();
+    let guard_policy_external = guard_policy.id.to_external();
+    let archive_space_response = transition(
+        addr,
+        &token,
+        &format!("/api/v1/spaces/{guard_space_external}/transitions"),
+        "archived",
+        None,
+    )
+    .await?;
+    archive_space_response.assert_status(200);
+    let patch_archived_space = request(
+        addr,
+        "PATCH",
+        &format!("/api/v1/spaces/{guard_space_external}"),
+        Some(&token),
+        None,
+        Some(&json!({"name": "Guard Archived Space Update"})),
+    )
+    .await?;
+    patch_archived_space.assert_problem(409, ErrorCode::Conflict);
+    let restore_space_response = transition(
+        addr,
+        &token,
+        &format!("/api/v1/spaces/{guard_space_external}/transitions"),
+        "active",
+        None,
+    )
+    .await?;
+    restore_space_response.assert_status(200);
+    let delete_space_response = transition(
+        addr,
+        &token,
+        &format!("/api/v1/spaces/{guard_space_external}/transitions"),
+        "deleted",
+        None,
+    )
+    .await?;
+    delete_space_response.assert_status(200);
+    let patch_deleted_space = request(
+        addr,
+        "PATCH",
+        &format!("/api/v1/spaces/{guard_space_external}"),
+        Some(&token),
+        None,
+        Some(&json!({"name": "Guard Deleted Space Update"})),
+    )
+    .await?;
+    patch_deleted_space.assert_problem(404, ErrorCode::NotFound);
+    let create_policy_deleted_space = request(
+        addr,
+        "POST",
+        &format!("/api/v1/spaces/{guard_space_external}/policies"),
+        Some(&token),
+        None,
+        Some(&json!({"effect": "deny", "capability_id": "space.content.read"})),
+    )
+    .await?;
+    create_policy_deleted_space.assert_problem(404, ErrorCode::NotFound);
+    let update_policy_deleted_space = request(
+        addr,
+        "PATCH",
+        &format!("/api/v1/spaces/{guard_space_external}/policies/{guard_policy_external}"),
+        Some(&token),
+        None,
+        Some(&json!({"effect": "deny"})),
+    )
+    .await?;
+    update_policy_deleted_space.assert_problem(404, ErrorCode::NotFound);
+    let put_config_deleted_space =
+        put_config(addr, &token, &guard_space_external, 1, false, true, None).await?;
+    put_config_deleted_space.assert_problem(404, ErrorCode::NotFound);
+
+    // Concurrent metadata update versus terminal transition must never return
+    // 200 with a terminal status or mutate a terminal resource.
+    let rounds = 4usize;
+    let concurrent_updates = 8usize;
+    for round in 0..rounds {
+        let org = create_org(
+            addr,
+            &token,
+            &unique(&format!("guard-race-org-{round}")),
+            "Guard Race Org",
+            None,
+        )
+        .await?;
+        let org_external = org.id.to_external();
+        let mut requests = Vec::new();
+        for index in 0..concurrent_updates {
+            requests.push(RaceRequest {
+                method: "PATCH",
+                path: format!("/api/v1/organizations/{org_external}"),
+                body: Some(json!({"name": format!("Guard Race Org {round}-{index}")})),
+            });
+        }
+        requests.push(RaceRequest {
+            method: "POST",
+            path: format!("/api/v1/organizations/{org_external}/transitions"),
+            body: Some(json!({"to_status": "archived"})),
+        });
+        let responses = race_mixed(addr, &token, requests).await?;
+        let (transition_response, patch_responses) =
+            responses.split_last().ok_or("missing responses")?;
+        transition_response.assert_status(200);
+        assert_eq!(transition_response.json()["status"], "archived");
+        for response in patch_responses {
+            assert_update_race_response(response, "active")?;
+        }
+        fixture(&[
+            "verify-entity-version",
+            &created.tenant.id.to_external(),
+            "organization",
+            &org_external,
+            &format!(
+                "{}",
+                2 + patch_responses
+                    .iter()
+                    .filter(|response| response.status == 200)
+                    .count()
+            ),
+        ])?;
+
+        let space_org = create_org(
+            addr,
+            &token,
+            &unique(&format!("guard-race-space-org-{round}")),
+            "Guard Race Space Org",
+            None,
+        )
+        .await?;
+        let space_response = create_space(
+            addr,
+            &token,
+            space_org.id,
+            &unique(&format!("guard-race-space-{round}")),
+            "Guard Race Space",
+            "private",
+            None,
+        )
+        .await?;
+        space_response.assert_status(201);
+        let space: Space = space_response.parse();
+        let space_external = space.id.to_external();
+        let mut requests = Vec::new();
+        for index in 0..concurrent_updates {
+            requests.push(RaceRequest {
+                method: "PATCH",
+                path: format!("/api/v1/spaces/{space_external}"),
+                body: Some(json!({"name": format!("Guard Race Space {round}-{index}")})),
+            });
+        }
+        requests.push(RaceRequest {
+            method: "POST",
+            path: format!("/api/v1/spaces/{space_external}/transitions"),
+            body: Some(json!({"to_status": "archived"})),
+        });
+        let responses = race_mixed(addr, &token, requests).await?;
+        let (transition_response, patch_responses) =
+            responses.split_last().ok_or("missing responses")?;
+        transition_response.assert_status(200);
+        assert_eq!(transition_response.json()["status"], "archived");
+        for response in patch_responses {
+            assert_update_race_response(response, "active")?;
+        }
+
+        let delete_space_response = create_space(
+            addr,
+            &token,
+            space_org.id,
+            &unique(&format!("guard-race-delete-space-{round}")),
+            "Guard Race Delete Space",
+            "private",
+            None,
+        )
+        .await?;
+        delete_space_response.assert_status(201);
+        let delete_space: Space = delete_space_response.parse();
+        let delete_space_external = delete_space.id.to_external();
+        let mut requests = Vec::new();
+        for index in 0..concurrent_updates {
+            requests.push(RaceRequest {
+                method: "PATCH",
+                path: format!("/api/v1/spaces/{delete_space_external}"),
+                body: Some(json!({"name": format!("Guard Race Delete {round}-{index}")})),
+            });
+        }
+        requests.push(RaceRequest {
+            method: "POST",
+            path: format!("/api/v1/spaces/{delete_space_external}/transitions"),
+            body: Some(json!({"to_status": "deleted"})),
+        });
+        let responses = race_mixed(addr, &token, requests).await?;
+        let (transition_response, patch_responses) =
+            responses.split_last().ok_or("missing responses")?;
+        transition_response.assert_status(200);
+        assert_eq!(transition_response.json()["status"], "deleted");
+        for response in patch_responses {
+            assert_update_race_response(response, "active")?;
+        }
+
+        let principal_response = create_principal(
+            addr,
+            &token,
+            &json!({"kind": "agent", "display_name": format!("Guard Race Principal {round}")}),
+            None,
+        )
+        .await?;
+        principal_response.assert_status(201);
+        let principal: Principal = principal_response.parse();
+        let principal_external = principal.id.to_external();
+        let mut requests = Vec::new();
+        for index in 0..concurrent_updates {
+            requests.push(RaceRequest {
+                method: "PATCH",
+                path: format!("/api/v1/principals/{principal_external}"),
+                body: Some(
+                    json!({"display_name": format!("Guard Race Principal {round}-{index}")}),
+                ),
+            });
+        }
+        requests.push(RaceRequest {
+            method: "POST",
+            path: format!("/api/v1/principals/{principal_external}/transitions"),
+            body: Some(json!({"to_status": "revoked"})),
+        });
+        let responses = race_mixed(addr, &token, requests).await?;
+        let (transition_response, patch_responses) =
+            responses.split_last().ok_or("missing responses")?;
+        transition_response.assert_status(200);
+        assert_eq!(transition_response.json()["status"], "revoked");
+        for response in patch_responses {
+            assert_update_race_response(response, "active")?;
+        }
+    }
+
+    // Concurrent policy PATCH requests must merge under FOR UPDATE without lost updates.
+    let policy_org = create_org(
+        addr,
+        &token,
+        &unique("guard-policy-org"),
+        "Guard Policy Org",
+        None,
+    )
+    .await?;
+    let policy_space_response = create_space(
+        addr,
+        &token,
+        policy_org.id,
+        &unique("guard-policy-space"),
+        "Guard Policy Space",
+        "private",
+        None,
+    )
+    .await?;
+    policy_space_response.assert_status(201);
+    let policy_space: Space = policy_space_response.parse();
+    let policy_space_external = policy_space.id.to_external();
+    for round in 0..rounds {
+        let policy_response = request(
+            addr,
+            "POST",
+            &format!("/api/v1/spaces/{policy_space_external}/policies"),
+            Some(&token),
+            None,
+            Some(&json!({"effect": "allow", "capability_id": "space.content.read"})),
+        )
+        .await?;
+        policy_response.assert_status(201);
+        let policy: SpacePolicy = policy_response.parse();
+        let policy_external = policy.id.to_external();
+        let requests = vec![
+            RaceRequest {
+                method: "PATCH",
+                path: format!("/api/v1/spaces/{policy_space_external}/policies/{policy_external}"),
+                body: Some(json!({"effect": "deny"})),
+            },
+            RaceRequest {
+                method: "PATCH",
+                path: format!("/api/v1/spaces/{policy_space_external}/policies/{policy_external}"),
+                body: Some(json!({"capability_id": "space.content.write"})),
+            },
+        ];
+        let responses = race_mixed(addr, &token, requests).await?;
+        for response in &responses {
+            response.assert_status(200);
+        }
+        let list_response = request(
+            addr,
+            "GET",
+            &format!("/api/v1/spaces/{policy_space_external}/policies"),
+            Some(&token),
+            None,
+            None,
+        )
+        .await?;
+        list_response.assert_status(200);
+        let list: ListResponse<SpacePolicy> = list_response.parse();
+        let merged = list
+            .items
+            .iter()
+            .find(|item| item.id == policy.id)
+            .ok_or("missing merged policy")?;
+        assert_eq!(
+            merged.effect,
+            jixia_contracts::PolicyEffect::Deny,
+            "round {round}"
+        );
+        assert_eq!(
+            merged.capability_id.as_str(),
+            "space.content.write",
+            "round {round}"
+        );
+    }
+    Ok(())
+}

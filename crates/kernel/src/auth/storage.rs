@@ -2,8 +2,8 @@ use super::{token, AuthService};
 use crate::KernelError;
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
-    AuthSessionResponse, CredentialId, Organization, OrganizationId, Principal, PrincipalId,
-    PrincipalKind, Slug, TenantId, TokenType, UtcTimestamp,
+    AuthSessionResponse, CredentialId, Organization, OrganizationId, OrganizationStatus, Principal,
+    PrincipalId, PrincipalKind, PrincipalStatus, Slug, TenantId, TokenType, UtcTimestamp,
 };
 use jixia_domain_identity::{
     parse_organization_kind, parse_organization_status, parse_principal_kind,
@@ -92,6 +92,81 @@ pub(crate) async fn fetch_principal(
     id: PrincipalId,
 ) -> Result<Principal, KernelError> {
     find_principal(conn, id).await?.ok_or(KernelError::Crypto)
+}
+
+pub(crate) async fn lock_principal_status_for_update(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    id: PrincipalId,
+) -> Result<Option<PrincipalStatus>, KernelError> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM core.principals WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    match raw {
+        Some(value) => Ok(Some(parse_principal_status(&value)?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) async fn lock_principal_for_share(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    id: PrincipalId,
+) -> Result<Option<(PrincipalKind, PrincipalStatus)>, KernelError> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT kind, status FROM core.principals WHERE tenant_id=$1 AND id=$2 FOR SHARE",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    match row {
+        Some((kind, status)) => Ok(Some((
+            parse_principal_kind(&kind)?,
+            parse_principal_status(&status)?,
+        ))),
+        None => Ok(None),
+    }
+}
+
+pub(crate) async fn lock_organization_status_for_share(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    id: OrganizationId,
+) -> Result<Option<OrganizationStatus>, KernelError> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM core.organizations WHERE tenant_id=$1 AND id=$2 FOR SHARE",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    match raw {
+        Some(value) => Ok(Some(parse_organization_status(&value)?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) async fn lock_organization_status_for_update(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    id: OrganizationId,
+) -> Result<Option<OrganizationStatus>, KernelError> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM core.organizations WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    match raw {
+        Some(value) => Ok(Some(parse_organization_status(&value)?)),
+        None => Ok(None),
+    }
 }
 
 pub(crate) async fn find_principal_by_email(

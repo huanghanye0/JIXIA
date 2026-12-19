@@ -397,6 +397,102 @@ async fn run(
                 .into());
             }
         }
+        ["verify-active-credential-count", tenant, principal, expected] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let principal_id = PrincipalId::parse(principal)?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.principal_credentials WHERE tenant_id=$1 AND principal_id=$2 AND status='active'",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if count != expected.parse::<i64>()? {
+                return Err(format!(
+                    "active credential count mismatch for {principal}: found {count} expected {expected}"
+                )
+                .into());
+            }
+        }
+        ["verify-entity-version", tenant, kind, entity, expected] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let uuid = match *kind {
+                "organization" => jixia_contracts::OrganizationId::parse(entity)?.as_uuid(),
+                "principal" => jixia_contracts::PrincipalId::parse(entity)?.as_uuid(),
+                "space" => jixia_contracts::SpaceId::parse(entity)?.as_uuid(),
+                "credential" => jixia_contracts::CredentialId::parse(entity)?.as_uuid(),
+                _ => return Err("unsupported version entity kind".into()),
+            };
+            let stored: i32 = match *kind {
+                "organization" => {
+                    sqlx::query_scalar(
+                        "SELECT version FROM core.organizations WHERE tenant_id=$1 AND id=$2",
+                    )
+                    .bind(tenant_id.as_uuid())
+                    .bind(uuid)
+                    .fetch_one(&mut *connection)
+                    .await?
+                }
+                "principal" => {
+                    sqlx::query_scalar(
+                        "SELECT version FROM core.principals WHERE tenant_id=$1 AND id=$2",
+                    )
+                    .bind(tenant_id.as_uuid())
+                    .bind(uuid)
+                    .fetch_one(&mut *connection)
+                    .await?
+                }
+                "space" => {
+                    sqlx::query_scalar(
+                        "SELECT version FROM core.spaces WHERE tenant_id=$1 AND id=$2",
+                    )
+                    .bind(tenant_id.as_uuid())
+                    .bind(uuid)
+                    .fetch_one(&mut *connection)
+                    .await?
+                }
+                "credential" => sqlx::query_scalar(
+                    "SELECT version FROM core.principal_credentials WHERE tenant_id=$1 AND id=$2",
+                )
+                .bind(tenant_id.as_uuid())
+                .bind(uuid)
+                .fetch_one(&mut *connection)
+                .await?,
+                _ => return Err("unsupported version entity kind".into()),
+            };
+            if i64::from(stored) != expected.parse::<i64>()? {
+                return Err(format!(
+                    "entity version mismatch for {kind} {entity}: stored={stored} expected={expected}"
+                )
+                .into());
+            }
+        }
+        ["verify-event-count", tenant, event_type, entity_id, expected] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let expected_count = expected.parse::<i64>()?;
+            let outbox_count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.outbox_events WHERE tenant_id=$1 AND event_type=$2 AND payload->>'entity_id'=$3",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(event_type)
+            .bind(entity_id)
+            .fetch_one(&mut *connection)
+            .await?;
+            let audit_count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.outbox_events o JOIN core.audit_logs a ON a.tenant_id=o.tenant_id AND a.correlation_id=o.correlation_id AND a.event_id=o.id WHERE o.tenant_id=$1 AND o.event_type=$2 AND o.payload->>'entity_id'=$3 AND a.decision='allow' AND a.reason_code='authz.allow' AND a.action=o.event_type",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(event_type)
+            .bind(entity_id)
+            .fetch_one(&mut *connection)
+            .await?;
+            if outbox_count != expected_count || audit_count != expected_count {
+                return Err(format!(
+                    "event count mismatch for {event_type} {entity_id}: outbox={outbox_count} audit={audit_count} expected={expected_count}"
+                )
+                .into());
+            }
+        }
         _ => return Err("unsupported fixture command".into()),
     }
     Ok(())

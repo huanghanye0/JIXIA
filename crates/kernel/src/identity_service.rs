@@ -1,6 +1,7 @@
 use crate::auth::storage::{
-    find_organization, find_principal, find_principal_for_path, organization_from_row,
-    principal_from_row,
+    find_organization, find_principal, find_principal_for_path,
+    lock_organization_status_for_update, lock_principal_for_share,
+    lock_principal_status_for_update, organization_from_row, principal_from_row,
 };
 use crate::auth::{decode, encode, AuthService, AuthenticatedSession};
 use crate::guard::{deny_request, DeniedContext, GuardDecision, Wave1Guard};
@@ -25,10 +26,10 @@ use jixia_contracts::{
     UtcTimestamp,
 };
 use jixia_domain_identity::{
-    credential_kind_as_str, normalize_email, organization_status_as_str, parse_credential_kind,
-    parse_credential_status, parse_tenant_status, personal_org_name, principal_status_as_str,
-    validate_credential_secret, validate_name, validate_tenant_update, IdempotencyMethod,
-    IdempotencyScope,
+    credential_kind_as_str, credential_status_as_str, normalize_email, organization_status_as_str,
+    parse_credential_kind, parse_credential_status, parse_tenant_status, personal_org_name,
+    principal_status_as_str, validate_credential_secret, validate_name, validate_tenant_update,
+    IdempotencyMethod, IdempotencyScope,
 };
 use secrecy::SecretString;
 use sqlx::{postgres::PgRow, Row};
@@ -433,7 +434,11 @@ pub async fn update_organization(
         tx.commit().await?;
         return Ok(organization);
     }
-    if organization.status == OrganizationStatus::Archived {
+    let locked_status =
+        lock_organization_status_for_update(tx.executor(), tenant_id, organization.id)
+            .await?
+            .ok_or_else(|| not_found("organization not found"))?;
+    if locked_status == OrganizationStatus::Archived {
         return Err(conflict("archived organization cannot be modified"));
     }
     if let Some(name) = &request.name {
@@ -441,7 +446,7 @@ pub async fn update_organization(
     }
     let updated_rows = sqlx::query(
         "UPDATE core.organizations SET slug=COALESCE($1::text,slug), name=COALESCE($2::text,name), \
-         updated_at=now(), version=version+1 WHERE id=$3 AND tenant_id=$4",
+         updated_at=now(), version=version+1 WHERE id=$3 AND tenant_id=$4 AND status <> 'archived'",
     )
     .bind(request.slug.as_ref().map(Slug::as_str))
     .bind(request.name.as_deref())
@@ -451,7 +456,7 @@ pub async fn update_organization(
     .await?
     .rows_affected();
     if updated_rows != 1 {
-        return Err(KernelError::Crypto);
+        return Err(conflict("archived organization cannot be modified"));
     }
     let updated = find_organization(tx.executor(), organization.id)
         .await?
@@ -532,6 +537,11 @@ pub async fn transition_organization(
         tx.commit().await?;
         return Ok(organization);
     }
+    let locked_status =
+        lock_organization_status_for_update(tx.executor(), tenant_id, organization.id)
+            .await?
+            .ok_or_else(|| not_found("organization not found"))?;
+    let expected_status = organization_status_as_str(locked_status);
     let next_status = match request.to_status.as_str() {
         "active" => OrganizationStatus::Active,
         "suspended" => OrganizationStatus::Suspended,
@@ -545,17 +555,22 @@ pub async fn transition_organization(
             "personal organization cannot be archived manually",
         ));
     }
-    let next_status = apply_organization_transition(organization.status, next_status)
+    let next_status = apply_organization_transition(locked_status, next_status)
         .map_err(|_| invalid_transition("invalid state transition"))?;
-    sqlx::query(
+    let updated_rows = sqlx::query(
         "UPDATE core.organizations SET status=$1, updated_at=now(), version=version+1 \
-         WHERE id=$2 AND tenant_id=$3",
+         WHERE id=$2 AND tenant_id=$3 AND status=$4",
     )
     .bind(organization_status_as_str(next_status))
     .bind(organization.id.as_uuid())
     .bind(tenant_id.as_uuid())
+    .bind(expected_status)
     .execute(tx.executor())
-    .await?;
+    .await?
+    .rows_affected();
+    if updated_rows != 1 {
+        return Err(invalid_transition("invalid state transition"));
+    }
     let updated = find_organization(tx.executor(), organization.id)
         .await?
         .ok_or(KernelError::Crypto)?;
@@ -836,7 +851,10 @@ pub async fn update_principal(
         tx.commit().await?;
         return Ok(principal);
     }
-    if target.status == PrincipalStatus::Revoked {
+    let locked_status = lock_principal_status_for_update(tx.executor(), tenant_id, target.id)
+        .await?
+        .ok_or_else(|| not_found("principal not found"))?;
+    if locked_status == PrincipalStatus::Revoked {
         return Err(conflict("revoked principal cannot be modified"));
     }
     if let Some(display_name) = &request.display_name {
@@ -851,7 +869,7 @@ pub async fn update_principal(
         "UPDATE core.principals SET \
          email = CASE WHEN $1::boolean THEN $2::text ELSE email END, \
          display_name = COALESCE($3::text, display_name), \
-         updated_at=now(), version=version+1 WHERE id=$4 AND tenant_id=$5",
+         updated_at=now(), version=version+1 WHERE id=$4 AND tenant_id=$5 AND status <> 'revoked'",
     )
     .bind(email_changed)
     .bind(email_value.as_deref())
@@ -862,7 +880,7 @@ pub async fn update_principal(
     .await?
     .rows_affected();
     if updated_rows != 1 {
-        return Err(KernelError::Crypto);
+        return Err(conflict("revoked principal cannot be modified"));
     }
     let updated = find_principal(tx.executor(), target.id)
         .await?
@@ -942,23 +960,32 @@ pub async fn transition_principal(
         tx.commit().await?;
         return Ok(principal);
     }
+    let locked_status = lock_principal_status_for_update(tx.executor(), tenant_id, target.id)
+        .await?
+        .ok_or_else(|| not_found("principal not found"))?;
+    let expected_status = principal_status_as_str(locked_status);
     let next_status = match request.to_status.as_str() {
         "active" => PrincipalStatus::Active,
         "suspended" => PrincipalStatus::Suspended,
         "revoked" => PrincipalStatus::Revoked,
         _ => return Err(validation_failed("invalid principal status")),
     };
-    let next_status = apply_principal_transition(target.status, next_status)
+    let next_status = apply_principal_transition(locked_status, next_status)
         .map_err(|_| invalid_transition("invalid state transition"))?;
-    sqlx::query(
+    let updated_rows = sqlx::query(
         "UPDATE core.principals SET status=$1, updated_at=now(), version=version+1 \
-         WHERE id=$2 AND tenant_id=$3",
+         WHERE id=$2 AND tenant_id=$3 AND status=$4",
     )
     .bind(principal_status_as_str(next_status))
     .bind(target.id.as_uuid())
     .bind(tenant_id.as_uuid())
+    .bind(expected_status)
     .execute(tx.executor())
-    .await?;
+    .await?
+    .rows_affected();
+    if updated_rows != 1 {
+        return Err(invalid_transition("invalid state transition"));
+    }
     if next_status == PrincipalStatus::Revoked {
         if target.kind == PrincipalKind::Human {
             sqlx::query(
@@ -1101,6 +1128,60 @@ pub async fn create_credential(
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
     let actor = context.actor_principal_id();
+    let scope = IdempotencyScope::Tenant(tenant_id);
+
+    let mut precheck = pools.begin_tenant_tx(context.clone()).await?;
+    let pre_target = find_principal_for_path(precheck.executor(), principal_id)
+        .await?
+        .ok_or_else(|| not_found("principal not found"))?;
+    let decision = Wave1Guard::require_self_or_tenant_admin(
+        precheck.executor(),
+        tenant_id,
+        actor,
+        pre_target.id,
+    )
+    .await?;
+    if let GuardDecision::Denied { reason_code } = decision {
+        return Err(deny_request(
+            pools,
+            precheck,
+            actor,
+            DeniedContext {
+                action: "credential.create",
+                resource_kind: "principal",
+                resource_id: Some(pre_target.id.as_uuid()),
+                reason_code,
+            },
+        )
+        .await?);
+    }
+    if let Some(body) = replay(
+        precheck.executor(),
+        &scope,
+        IdempotencyMethod::Post,
+        ROUTE_CREDENTIALS,
+        idempotency.as_ref(),
+    )
+    .await?
+    {
+        let credential: Credential = decode(body)?;
+        precheck.commit().await?;
+        return Ok(credential);
+    }
+    if pre_target.status == PrincipalStatus::Revoked {
+        return Err(conflict("revoked principal cannot receive credentials"));
+    }
+    validate_credential_secret(&request.secret)?;
+    let expires_at = match request.expires_at {
+        PatchField::Value(timestamp) => Some(timestamp),
+        PatchField::Missing | PatchField::Null => None,
+    };
+    precheck.rollback().await?;
+
+    let secret = SecretString::from(request.secret);
+    let secret_hash = auth.hash_secret(secret).await?;
+    let credential_id = CredentialId::new_v7();
+
     let mut tx = pools.begin_tenant_tx(context).await?;
     let target = find_principal_for_path(tx.executor(), principal_id)
         .await?
@@ -1122,7 +1203,6 @@ pub async fn create_credential(
         )
         .await?);
     }
-    let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
         &scope,
@@ -1136,17 +1216,16 @@ pub async fn create_credential(
         tx.commit().await?;
         return Ok(credential);
     }
-    if target.status == PrincipalStatus::Revoked {
+    let (locked_kind, locked_status) =
+        lock_principal_for_share(tx.executor(), tenant_id, target.id)
+            .await?
+            .ok_or_else(|| not_found("principal not found"))?;
+    if locked_kind != principal_id.kind() {
+        return Err(not_found("principal not found"));
+    }
+    if locked_status == PrincipalStatus::Revoked {
         return Err(conflict("revoked principal cannot receive credentials"));
     }
-    validate_credential_secret(&request.secret)?;
-    let expires_at = match request.expires_at {
-        PatchField::Value(timestamp) => Some(timestamp),
-        PatchField::Missing | PatchField::Null => None,
-    };
-    let secret = SecretString::from(request.secret);
-    let secret_hash = auth.hash_secret(secret).await?;
-    let credential_id = CredentialId::new_v7();
     let row = sqlx::query(
         "INSERT INTO core.principal_credentials \
          (id,tenant_id,principal_id,credential_kind,secret_hash,status,expires_at) \
@@ -1243,7 +1322,7 @@ pub async fn revoke_credential(
     let row = sqlx::query(
         "SELECT id::text AS id_text, tenant_id::text AS tenant_text, credential_kind, status, \
          expires_at, revoked_at, created_at FROM core.principal_credentials \
-         WHERE tenant_id=$1 AND principal_id=$2 AND id=$3",
+         WHERE tenant_id=$1 AND principal_id=$2 AND id=$3 FOR UPDATE",
     )
     .bind(tenant_id.as_uuid())
     .bind(target.id.as_uuid())
@@ -1252,14 +1331,28 @@ pub async fn revoke_credential(
     .await?
     .ok_or_else(|| not_found("credential not found"))?;
     let credential = credential_from_row(&row, target.id)?;
+    let expected_status = credential_status_as_str(credential.status);
     apply_credential_transition(credential.status, CredentialStatus::Revoked)
         .map_err(|_| invalid_transition("invalid state transition"))?;
-    let row = sqlx::query(
+    let updated_rows = sqlx::query(
         "UPDATE core.principal_credentials \
          SET status='revoked', revoked_at=now(), updated_at=now(), version=version+1 \
-         WHERE tenant_id=$1 AND principal_id=$2 AND id=$3 \
-         RETURNING id::text AS id_text, tenant_id::text AS tenant_text, credential_kind, status, \
-         expires_at, revoked_at, created_at",
+         WHERE tenant_id=$1 AND principal_id=$2 AND id=$3 AND status=$4",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(target.id.as_uuid())
+    .bind(credential_id.as_uuid())
+    .bind(expected_status)
+    .execute(tx.executor())
+    .await?
+    .rows_affected();
+    if updated_rows != 1 {
+        return Err(invalid_transition("invalid state transition"));
+    }
+    let row = sqlx::query(
+        "SELECT id::text AS id_text, tenant_id::text AS tenant_text, credential_kind, status, \
+         expires_at, revoked_at, created_at FROM core.principal_credentials \
+         WHERE tenant_id=$1 AND principal_id=$2 AND id=$3",
     )
     .bind(tenant_id.as_uuid())
     .bind(target.id.as_uuid())

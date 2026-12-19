@@ -29,3 +29,10 @@ pub const fn credential_kind_as_str(kind: CredentialKind) -> &'static str {
         CredentialKind::ServiceKey => "service_key",
     }
 }
+
+pub const fn credential_status_as_str(status: CredentialStatus) -> &'static str {
+    match status {
+        CredentialStatus::Active => "active",
+        CredentialStatus::Revoked => "revoked",
+    }
+}

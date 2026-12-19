@@ -1,4 +1,4 @@
-use crate::auth::storage::{find_organization, find_principal};
+use crate::auth::storage::{find_organization, find_principal, lock_organization_status_for_share};
 use crate::auth::{decode, encode, AuthService, AuthenticatedSession};
 use crate::guard::{
     deny_request, DeniedContext, GuardDecision, Wave1Guard, REASON_SPACE_NOT_VISIBLE,
@@ -104,6 +104,61 @@ async fn find_space(
     .fetch_optional(conn)
     .await?;
     row.as_ref().map(space_from_row).transpose()
+}
+
+async fn lock_space_status_for_update(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    space_id: SpaceId,
+) -> Result<Option<SpaceStatus>, KernelError> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM core.spaces WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(space_id.as_uuid())
+    .fetch_optional(conn)
+    .await?;
+    match raw {
+        Some(value) => Ok(Some(parse_space_status(&value)?)),
+        None => Ok(None),
+    }
+}
+
+async fn lock_space_status_for_share(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    space_id: SpaceId,
+) -> Result<Option<SpaceStatus>, KernelError> {
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT status FROM core.spaces WHERE tenant_id=$1 AND id=$2 FOR SHARE")
+            .bind(tenant_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .fetch_optional(&mut *conn)
+            .await?;
+    match raw {
+        Some(value) => Ok(Some(parse_space_status(&value)?)),
+        None => Ok(None),
+    }
+}
+
+async fn lock_space_policy_for_update(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    space_id: SpaceId,
+    policy_id: SpacePolicyId,
+) -> Result<Option<SpacePolicy>, KernelError> {
+    let locked: Option<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM core.space_policies WHERE tenant_id=$1 AND space_id=$2 AND id=$3 FOR UPDATE",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(space_id.as_uuid())
+    .bind(policy_id.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    if locked.is_none() {
+        return Ok(None);
+    }
+    find_space_policy(conn, tenant_id, space_id, policy_id).await
 }
 
 fn space_policy_from_row(row: &PgRow) -> Result<SpacePolicy, KernelError> {
@@ -280,7 +335,11 @@ pub async fn create_space(
         tx.commit().await?;
         return Ok(space);
     }
-    if organization.status != OrganizationStatus::Active {
+    let locked_status =
+        lock_organization_status_for_share(tx.executor(), tenant_id, organization.id)
+            .await?
+            .ok_or_else(|| not_found("organization not found"))?;
+    if locked_status != OrganizationStatus::Active {
         return Err(conflict("organization is not active"));
     }
     validate_name(&request.name)?;
@@ -425,7 +484,13 @@ pub async fn update_space(
         tx.commit().await?;
         return Ok(space);
     }
-    if space.status == SpaceStatus::Archived {
+    let locked_status = lock_space_status_for_update(tx.executor(), tenant_id, space.id)
+        .await?
+        .ok_or_else(|| not_found("space not found"))?;
+    if locked_status == SpaceStatus::Deleted {
+        return Err(not_found("space not found"));
+    }
+    if locked_status == SpaceStatus::Archived {
         return Err(conflict("archived space cannot be modified"));
     }
     if let Some(name) = &request.name {
@@ -434,7 +499,7 @@ pub async fn update_space(
     let updated_rows = sqlx::query(
         "UPDATE core.spaces SET slug=COALESCE($1::text,slug), name=COALESCE($2::text,name), \
          visibility=COALESCE($3::text,visibility), updated_at=now(), version=version+1 \
-         WHERE id=$4 AND tenant_id=$5",
+         WHERE id=$4 AND tenant_id=$5 AND status='active'",
     )
     .bind(request.slug.as_ref().map(jixia_contracts::Slug::as_str))
     .bind(request.name.as_deref())
@@ -445,7 +510,7 @@ pub async fn update_space(
     .await?
     .rows_affected();
     if updated_rows != 1 {
-        return Err(KernelError::Crypto);
+        return Err(conflict("archived space cannot be modified"));
     }
     let updated = find_space(tx.executor(), tenant_id, space.id)
         .await?
@@ -527,33 +592,44 @@ pub async fn transition_space(
         tx.commit().await?;
         return Ok(space);
     }
+    let locked_status = lock_space_status_for_update(tx.executor(), tenant_id, space.id)
+        .await?
+        .ok_or_else(|| not_found("space not found"))?;
+    let expected_status = space_status_as_str(locked_status);
     let next_status = match request.to_status.as_str() {
         "active" => SpaceStatus::Active,
         "archived" => SpaceStatus::Archived,
         "deleted" => SpaceStatus::Deleted,
         _ => return Err(validation_failed("invalid space status")),
     };
-    let next_status = apply_space_transition(space.status, next_status)
+    let next_status = apply_space_transition(locked_status, next_status)
         .map_err(|_| invalid_transition("invalid state transition"))?;
-    if next_status == SpaceStatus::Deleted {
+    let updated_rows = if next_status == SpaceStatus::Deleted {
         sqlx::query(
             "UPDATE core.spaces SET status='deleted', deleted_at=now(), updated_at=now(), \
-             version=version+1 WHERE id=$1 AND tenant_id=$2",
+             version=version+1 WHERE id=$1 AND tenant_id=$2 AND status=$3",
         )
         .bind(space.id.as_uuid())
         .bind(tenant_id.as_uuid())
+        .bind(expected_status)
         .execute(tx.executor())
-        .await?;
+        .await?
+        .rows_affected()
     } else {
         sqlx::query(
             "UPDATE core.spaces SET status=$1, updated_at=now(), version=version+1 \
-             WHERE id=$2 AND tenant_id=$3",
+             WHERE id=$2 AND tenant_id=$3 AND status=$4",
         )
         .bind(space_status_as_str(next_status))
         .bind(space.id.as_uuid())
         .bind(tenant_id.as_uuid())
+        .bind(expected_status)
         .execute(tx.executor())
-        .await?;
+        .await?
+        .rows_affected()
+    };
+    if updated_rows != 1 {
+        return Err(invalid_transition("invalid state transition"));
     }
     let updated = find_space(tx.executor(), tenant_id, space.id)
         .await?
@@ -703,6 +779,12 @@ pub async fn create_space_policy(
         tx.commit().await?;
         return Ok(policy);
     }
+    let locked_status = lock_space_status_for_share(tx.executor(), tenant_id, space.id)
+        .await?
+        .ok_or_else(|| not_found("space not found"))?;
+    if locked_status == SpaceStatus::Deleted {
+        return Err(not_found("space not found"));
+    }
     let principal_id = match request.principal_id {
         PatchField::Value(id) => Some(id),
         PatchField::Missing | PatchField::Null => None,
@@ -819,7 +901,13 @@ pub async fn update_space_policy(
         tx.commit().await?;
         return Ok(policy);
     }
-    let policy = find_space_policy(tx.executor(), tenant_id, space.id, policy_id)
+    let locked_status = lock_space_status_for_share(tx.executor(), tenant_id, space.id)
+        .await?
+        .ok_or_else(|| not_found("space not found"))?;
+    if locked_status == SpaceStatus::Deleted {
+        return Err(not_found("space not found"));
+    }
+    let policy = lock_space_policy_for_update(tx.executor(), tenant_id, space.id, policy_id)
         .await?
         .ok_or_else(|| not_found("space policy not found"))?;
     let effect = request.effect.unwrap_or(policy.effect);
@@ -997,6 +1085,12 @@ pub async fn put_space_configuration(
         tx.commit().await?;
         return Ok(configuration);
     }
+    let locked_status = lock_space_status_for_share(tx.executor(), tenant_id, space.id)
+        .await?
+        .ok_or_else(|| not_found("space not found"))?;
+    if locked_status == SpaceStatus::Deleted {
+        return Err(not_found("space not found"));
+    }
     let row = sqlx::query(
         "SELECT id::text AS id_text, tenant_id::text AS tenant_text, \
          space_id::text AS space_text, version, require_approval_for_high_risk, \
@@ -1014,10 +1108,11 @@ pub async fn put_space_configuration(
         Err(error) => return Err(KernelError::from(error)),
     };
     let next_version = i32::try_from(next_version).map_err(|_| KernelError::Crypto)?;
+    let expected_version = i32::try_from(current.version).map_err(|_| KernelError::Crypto)?;
     let row = sqlx::query(
         "UPDATE core.space_configurations \
          SET version=$1, require_approval_for_high_risk=$2, allow_agent_autonomy=$3, updated_at=now() \
-         WHERE tenant_id=$4 AND space_id=$5 \
+         WHERE tenant_id=$4 AND space_id=$5 AND version=$6 \
          RETURNING id::text AS id_text, tenant_id::text AS tenant_text, \
          space_id::text AS space_text, version, require_approval_for_high_risk, \
          allow_agent_autonomy, created_at, updated_at",
@@ -1027,8 +1122,13 @@ pub async fn put_space_configuration(
     .bind(request.allow_agent_autonomy)
     .bind(tenant_id.as_uuid())
     .bind(space.id.as_uuid())
-    .fetch_one(tx.executor())
-    .await?;
+    .bind(expected_version)
+    .fetch_optional(tx.executor())
+    .await?
+    .ok_or(KernelError::Request {
+        code: ErrorCode::PreconditionFailed,
+        detail: "space configuration version mismatch",
+    })?;
     let updated = space_configuration_from_row(&row)?;
     record_allowed_write(
         tx.executor(),

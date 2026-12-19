@@ -16,7 +16,10 @@ pub mod session;
 pub mod tenant;
 pub mod tenant_lookup;
 pub mod validation;
-pub use credential::{credential_kind_as_str, parse_credential_kind, parse_credential_status};
+pub use credential::{
+    credential_kind_as_str, credential_status_as_str, parse_credential_kind,
+    parse_credential_status,
+};
 pub use organization::{
     organization_status_as_str, parse_organization_kind, parse_organization_status,
 };
