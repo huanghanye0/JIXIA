@@ -6,13 +6,29 @@
 //! `crates/kernel` and depend on the ports defined here.
 
 pub mod bootstrap;
+pub mod credential;
 pub mod error;
 pub mod idempotency;
 pub mod identity;
+pub mod organization;
+pub mod principal;
 pub mod session;
+pub mod tenant;
 pub mod tenant_lookup;
 pub mod validation;
-pub use validation::{normalize_email, personal_org_name, validate_name, validate_password};
+pub use credential::{
+    credential_kind_as_str, credential_status_as_str, parse_credential_kind,
+    parse_credential_status,
+};
+pub use organization::{
+    organization_status_as_str, parse_organization_kind, parse_organization_status,
+};
+pub use principal::{parse_principal_kind, parse_principal_status, principal_status_as_str};
+pub use tenant::validate_tenant_update;
+pub use validation::{
+    normalize_email, personal_org_name, validate_credential_secret, validate_name,
+    validate_password,
+};
 
 use std::future::Future;
 use std::pin::Pin;

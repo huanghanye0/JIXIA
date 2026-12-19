@@ -44,11 +44,41 @@ pub fn status_and_title(code: ErrorCode) -> (StatusCode, &'static str) {
     }
 }
 
+fn error_code_from_str(raw: &str) -> ErrorCode {
+    match raw {
+        "UNAUTHENTICATED" => ErrorCode::Unauthenticated,
+        "FORBIDDEN" => ErrorCode::Forbidden,
+        "NOT_FOUND" => ErrorCode::NotFound,
+        "VALIDATION_FAILED" => ErrorCode::ValidationFailed,
+        "CONFLICT" => ErrorCode::Conflict,
+        "IDEMPOTENCY_KEY_CONFLICT" => ErrorCode::IdempotencyKeyConflict,
+        "INVALID_STATE_TRANSITION" => ErrorCode::InvalidStateTransition,
+        "RATE_LIMITED" => ErrorCode::RateLimited,
+        "PRECONDITION_FAILED" => ErrorCode::PreconditionFailed,
+        _ => ErrorCode::InternalError,
+    }
+}
+
 impl From<KernelError> for HttpError {
     fn from(error: KernelError) -> Self {
         match error {
             KernelError::Request { code, detail } => Self { code, detail },
-            KernelError::Identity(_) | KernelError::Contract(_) => Self::validation(),
+            KernelError::Identity(identity) => Self {
+                code: error_code_from_str(identity.code()),
+                detail: identity.detail(),
+            },
+            KernelError::Contract(contract) => Self {
+                code: if contract.code() == jixia_contracts::CODE_INVALID_STATE_TRANSITION {
+                    ErrorCode::InvalidStateTransition
+                } else {
+                    ErrorCode::ValidationFailed
+                },
+                detail: "invalid contract value",
+            },
+            KernelError::Space(space) => Self {
+                code: error_code_from_str(space.code()),
+                detail: space.reason(),
+            },
             other if other.sqlstate().as_deref() == Some("23505") => Self {
                 code: ErrorCode::Conflict,
                 detail: "resource already exists",

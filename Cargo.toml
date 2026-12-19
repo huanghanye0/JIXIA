@@ -4,6 +4,7 @@ members = [
   "crates/contracts",
   "crates/kernel-boundary",
   "crates/domain-identity",
+  "crates/domain-space",
   "crates/kernel",
   "apps/server",
 ]

@@ -992,6 +992,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jixia-domain-space"
+version = "0.1.0"
+dependencies = [
+ "jixia-contracts",
+ "jixia-kernel-boundary",
+ "thiserror",
+]
+
+[[package]]
 name = "jixia-kernel"
 version = "0.1.0"
 dependencies = [
@@ -1002,6 +1011,7 @@ dependencies = [
  "jiff-sqlx",
  "jixia-contracts",
  "jixia-domain-identity",
+ "jixia-domain-space",
  "jixia-kernel-boundary",
  "proptest",
  "rand",
@@ -1034,6 +1044,7 @@ dependencies = [
  "jiff",
  "jixia-contracts",
  "jixia-domain-identity",
+ "jixia-domain-space",
  "jixia-kernel",
  "jixia-kernel-boundary",
  "proptest",

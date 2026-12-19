@@ -1,5 +1,5 @@
 use crate::{
-    extract::{idempotency, StrictJson},
+    extract::{canonical_idempotency, idempotency, StrictJson},
     problem::HttpError,
     server::AppState,
 };
@@ -12,6 +12,7 @@ use jixia_contracts::{
     Principal, SystemBootstrapAdminRequest, SystemTenantCreateRequest, SystemTenantCreateResponse,
     Tenant, TenantId,
 };
+use jixia_domain_identity::IdempotencyMethod;
 use jixia_kernel::get_system_tenant;
 use jixia_kernel_boundary::SystemContext;
 
@@ -49,7 +50,15 @@ pub async fn bootstrap_admin(
     body: StrictJson<SystemBootstrapAdminRequest>,
 ) -> Result<(StatusCode, Json<Principal>), HttpError> {
     let id = TenantId::parse(&raw).map_err(|_| HttpError::validation())?;
-    let key = idempotency(&headers, body.digest)?;
+    let tenant_external = id.to_external();
+    let key = canonical_idempotency(
+        &headers,
+        IdempotencyMethod::Post,
+        "/api/v1/system/tenants/{tenant_id}/bootstrap-admin",
+        &[("tenant_id", tenant_external.as_str())],
+        None,
+        &body.raw_body,
+    )?;
     Ok((
         StatusCode::CREATED,
         Json(

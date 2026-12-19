@@ -1,14 +1,15 @@
 use crate::auth::storage::{create_human, insert_audit};
 use crate::auth::{decode, encode, reject, AuthService};
-use crate::idempotency::{persist, replay, IdempotencyRequest};
+use crate::idempotency::{persist, replay, IdempotencyRequest, StoredResponse};
 use crate::{lookup_tenant_by_id, lookup_tenant_by_slug, DbPools, KernelError, PgSystemTenantTx};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
-    ErrorCode, Principal, SystemBootstrapAdminRequest, SystemTenantCreateRequest,
-    SystemTenantCreateResponse, Tenant, TenantId, TenantStatus,
+    ErrorCode, Principal, PrincipalId, RoleAssignmentId, RoleId, SystemBootstrapAdminRequest,
+    SystemTenantCreateRequest, SystemTenantCreateResponse, Tenant, TenantId, TenantStatus,
 };
 use jixia_domain_identity::{
-    normalize_email, validate_name, validate_password, IdempotencyScope, TenantLookupRecord,
+    normalize_email, validate_name, validate_password, IdempotencyMethod, IdempotencyScope,
+    TenantLookupRecord,
 };
 use jixia_kernel_boundary::{SystemContext, SystemPurpose};
 use secrecy::SecretString;
@@ -44,6 +45,7 @@ impl AuthService {
         if let Some(body) = replay(
             &mut main.tx,
             &scope,
+            IdempotencyMethod::Post,
             "/api/v1/system/tenants",
             idempotency.as_ref(),
         )
@@ -75,6 +77,7 @@ impl AuthService {
                 .await?;
             let (principal, organization) =
                 create_human(tx.executor(), tenant_id, &email, &admin.display_name, &hash).await?;
+            ensure_tenant_admin_role_and_assign(tx.executor(), tenant_id, principal.id).await?;
             (Some(principal), Some(organization))
         } else {
             (None, None)
@@ -96,11 +99,14 @@ impl AuthService {
         persist(
             &mut main.tx,
             &scope,
+            IdempotencyMethod::Post,
             "/api/v1/system/tenants",
             idempotency.as_ref(),
-            201,
-            encode(&response)?,
-            self.idempotency_ttl,
+            StoredResponse {
+                status: 201,
+                body: encode(&response)?,
+                ttl: self.idempotency_ttl,
+            },
         )
         .await?;
         main.commit().await?;
@@ -146,6 +152,7 @@ impl AuthService {
         if let Some(body) = replay(
             tx.executor(),
             &scope,
+            IdempotencyMethod::Post,
             "/api/v1/system/tenants/{tenant_id}/bootstrap-admin",
             idempotency.as_ref(),
         )
@@ -174,6 +181,7 @@ impl AuthService {
             &hash,
         )
         .await?;
+        ensure_tenant_admin_role_and_assign(tx.executor(), tenant_id, principal.id).await?;
         insert_audit(
             tx.executor(),
             tenant_id,
@@ -185,11 +193,14 @@ impl AuthService {
         persist(
             tx.executor(),
             &scope,
+            IdempotencyMethod::Post,
             "/api/v1/system/tenants/{tenant_id}/bootstrap-admin",
             idempotency.as_ref(),
-            201,
-            encode(&principal)?,
-            self.idempotency_ttl,
+            StoredResponse {
+                status: 201,
+                body: encode(&principal)?,
+                ttl: self.idempotency_ttl,
+            },
         )
         .await?;
         tx.commit().await?;
@@ -257,4 +268,51 @@ pub async fn get_system_tenant(
         .await?
         .map(tenant_dto)
         .ok_or_else(|| reject(ErrorCode::NotFound, "tenant not found"))
+}
+
+pub(crate) async fn ensure_tenant_admin_role_and_assign(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    principal_id: PrincipalId,
+) -> Result<(), KernelError> {
+    let existing_role: Option<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM core.roles WHERE tenant_id=$1 AND scope_kind='tenant' AND organization_id IS NULL AND space_id IS NULL AND name='tenant_admin' ORDER BY id LIMIT 1",
+    )
+    .bind(tenant_id.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let role_id = match existing_role {
+        Some(role_id) => role_id,
+        None => {
+            let role_id = RoleId::new_v7();
+            sqlx::query(
+                "INSERT INTO core.roles (id,tenant_id,scope_kind,name,description) VALUES ($1,$2,'tenant','tenant_admin','Built-in tenant administrator role')",
+            )
+            .bind(role_id.as_uuid())
+            .bind(tenant_id.as_uuid())
+            .execute(&mut *conn)
+            .await?;
+            role_id.as_uuid()
+        }
+    };
+    let assigned: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM core.principal_role_assignments WHERE tenant_id=$1 AND principal_id=$2 AND role_id=$3 AND scope_kind='tenant' AND organization_id IS NULL AND space_id IS NULL)",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(principal_id.as_uuid())
+    .bind(role_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !assigned {
+        sqlx::query(
+            "INSERT INTO core.principal_role_assignments (id,tenant_id,principal_id,role_id,scope_kind) VALUES ($1,$2,$3,$4,'tenant')",
+        )
+        .bind(RoleAssignmentId::new_v7().as_uuid())
+        .bind(tenant_id.as_uuid())
+        .bind(principal_id.as_uuid())
+        .bind(role_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
 }

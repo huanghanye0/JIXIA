@@ -23,6 +23,14 @@ pub fn validate_password(raw: &str) -> Result<(), IdentityError> {
     }
 }
 
+pub fn validate_credential_secret(raw: &str) -> Result<(), IdentityError> {
+    if (1..=1024).contains(&raw.len()) {
+        Ok(())
+    } else {
+        Err(invalid("invalid credential secret length"))
+    }
+}
+
 pub fn validate_name(raw: &str) -> Result<(), IdentityError> {
     if (1..=200).contains(&raw.chars().count()) && !raw.trim().is_empty() {
         Ok(())

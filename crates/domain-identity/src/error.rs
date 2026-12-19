@@ -23,6 +23,12 @@ pub enum IdentityError {
     InvalidIdempotencyRecord { reason: &'static str },
     #[error("invalid identity input: {reason}")]
     ValidationFailed { reason: &'static str },
+    #[error("identity conflict: {reason}")]
+    Conflict { reason: &'static str },
+    #[error("identity forbidden: {reason}")]
+    Forbidden { reason: &'static str },
+    #[error("identity resource not found: {reason}")]
+    NotFound { reason: &'static str },
     #[error("identity repository failure: {message}")]
     RepositoryFailure { message: String },
 }
@@ -35,13 +41,33 @@ impl IdentityError {
             | Self::TenantNotFound
             | Self::SessionInactive
             | Self::MalformedSessionToken => "UNAUTHENTICATED",
-            Self::SelfRegistrationDisabled => "FORBIDDEN",
-            Self::BootstrapAdminConflict => "CONFLICT",
+            Self::SelfRegistrationDisabled | Self::Forbidden { .. } => "FORBIDDEN",
+            Self::BootstrapAdminConflict | Self::Conflict { .. } => "CONFLICT",
+            Self::NotFound { .. } => "NOT_FOUND",
             Self::InvalidIdempotencyKey
             | Self::InvalidIdempotencyScope
             | Self::InvalidIdempotencyRecord { .. }
             | Self::ValidationFailed { .. } => "VALIDATION_FAILED",
             Self::RepositoryFailure { .. } => "INTERNAL_ERROR",
+        }
+    }
+
+    pub const fn detail(&self) -> &'static str {
+        match self {
+            Self::InvalidCredentials => "invalid credentials",
+            Self::TenantNotFound => "tenant not found",
+            Self::SelfRegistrationDisabled => "self registration is not allowed",
+            Self::SessionInactive => "session is not active",
+            Self::MalformedSessionToken => "malformed session token",
+            Self::BootstrapAdminConflict => "tenant already has an administrator",
+            Self::InvalidIdempotencyKey => "invalid idempotency key",
+            Self::InvalidIdempotencyScope => "invalid idempotency scope",
+            Self::InvalidIdempotencyRecord { .. } => "invalid idempotency record",
+            Self::ValidationFailed { reason }
+            | Self::Conflict { reason }
+            | Self::Forbidden { reason }
+            | Self::NotFound { reason } => reason,
+            Self::RepositoryFailure { .. } => "identity repository failure",
         }
     }
 }

@@ -1,4 +1,8 @@
-use crate::Slug;
+use crate::id::{OrganizationId, PrincipalId, PrincipalKind};
+use crate::state::{CredentialKind, PolicyEffect, Visibility};
+use crate::timestamp::UtcTimestamp;
+use crate::{CapabilityId, Slug};
+use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -129,6 +133,193 @@ impl<'de> Deserialize<'de> for SystemTenantCreateRequest {
             slug: raw.slug,
             name: raw.name,
             initial_admin: raw.initial_admin.0,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PatchField<T> {
+    #[default]
+    Missing,
+    Null,
+    Value(T),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for PatchField<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Option::<T>::deserialize(deserializer).map(|value| match value {
+            Some(inner) => Self::Value(inner),
+            None => Self::Null,
+        })
+    }
+}
+
+impl<T: Serialize> Serialize for PatchField<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Value(value) => serializer.serialize_some(value),
+            Self::Missing | Self::Null => serializer.serialize_none(),
+        }
+    }
+}
+
+fn deserialize_optional_non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_non_empty_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.is_empty() {
+        return Err(de::Error::invalid_length(0, &"non-empty string"));
+    }
+    Ok(value)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TenantUpdateRequest {
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub allow_self_registration: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrganizationCreateRequest {
+    pub slug: Slug,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrganizationUpdateRequest {
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub slug: Option<Slug>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateTransitionRequest {
+    #[serde(deserialize_with = "deserialize_non_empty_string")]
+    pub to_status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrincipalCreateRequest {
+    pub kind: PrincipalKind,
+    #[serde(default)]
+    pub email: PatchField<String>,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrincipalUpdateRequest {
+    #[serde(default)]
+    pub email: PatchField<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub display_name: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialCreateRequest {
+    pub credential_kind: CredentialKind,
+    #[serde(deserialize_with = "deserialize_non_empty_string")]
+    pub secret: String,
+    #[serde(default)]
+    pub expires_at: PatchField<UtcTimestamp>,
+}
+
+impl fmt::Debug for CredentialCreateRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialCreateRequest")
+            .field("credential_kind", &self.credential_kind)
+            .field("secret", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceCreateRequest {
+    pub organization_id: OrganizationId,
+    pub slug: Slug,
+    pub name: String,
+    pub visibility: Visibility,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceUpdateRequest {
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub slug: Option<Slug>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub visibility: Option<Visibility>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpacePolicyCreateRequest {
+    pub effect: PolicyEffect,
+    #[serde(default)]
+    pub principal_id: PatchField<PrincipalId>,
+    #[serde(default)]
+    pub principal_kind: PatchField<PrincipalKind>,
+    pub capability_id: CapabilityId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpacePolicyUpdateRequest {
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub effect: Option<PolicyEffect>,
+    #[serde(default)]
+    pub principal_id: PatchField<PrincipalId>,
+    #[serde(default)]
+    pub principal_kind: PatchField<PrincipalKind>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub capability_id: Option<CapabilityId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpaceConfigurationPutRequest {
+    pub version: u32,
+    pub require_approval_for_high_risk: bool,
+    pub allow_agent_autonomy: bool,
+}
+
+impl<'de> Deserialize<'de> for SpaceConfigurationPutRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            version: u32,
+            require_approval_for_high_risk: bool,
+            allow_agent_autonomy: bool,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        if raw.version == 0 {
+            return Err(de::Error::custom("version must be at least 1"));
+        }
+        Ok(Self {
+            version: raw.version,
+            require_approval_for_high_risk: raw.require_approval_for_high_risk,
+            allow_agent_autonomy: raw.allow_agent_autonomy,
         })
     }
 }

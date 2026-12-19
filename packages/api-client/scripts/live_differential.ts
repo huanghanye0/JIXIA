@@ -350,6 +350,8 @@ async function main(): Promise<void> {
   const emailA = `live-admin-a-${nonce}@example.com`;
   const emailB = `live-admin-b-${nonce}@example.com`;
   const emailC = `live-register-${nonce}@example.com`;
+  const adminCEmail = `live-admin-c-${nonce}@example.com`;
+  const credentialSecret = `Live-Credential-Secret-${nonce}`;
   const systemAuth = `Bearer ${systemToken}`;
   const idempotencyKey = `live-create-${nonce}`;
   const server = await startServer(serverEnv);
@@ -599,7 +601,7 @@ async function main(): Promise<void> {
       "application/problem+json",
     );
 
-    recordExchange(
+    const createdC = recordExchange(
       "system_create_register_tenant",
       "system-tenant-create-response",
       await api(
@@ -607,12 +609,66 @@ async function main(): Promise<void> {
         "POST",
         "/api/v1/system/tenants",
         { Authorization: systemAuth },
-        { slug: slugC, name: "Live Registration Tenant" },
+        {
+          slug: slugC,
+          name: "Live Registration Tenant",
+          initial_admin: {
+            email: adminCEmail,
+            display_name: "Live Admin C",
+            password: adminPassword,
+          },
+        },
       ),
       201,
       "application/json",
     );
-    runFixture(["enable-registration", slugC]);
+    const createdCObject = objectValue(createdC.value, "createdC");
+    const tenantCId = stringField(
+      objectValue(createdCObject["tenant"], "tenantC"),
+      "id",
+      "tenantC",
+    );
+    if (tenantCId.length === 0) {
+      throw new Error("tenant C id must not be empty");
+    }
+    const loginCResponse = recordExchange(
+      "login_tenant_c",
+      "auth-session-response",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/auth/login",
+        {},
+        { tenant_slug: slugC, email: adminCEmail, password: adminPassword },
+      ),
+      200,
+      "application/json",
+    );
+    const adminCToken = stringField(
+      objectValue(loginCResponse.value, "loginC"),
+      "access_token",
+      "loginC",
+    );
+    tokens.push(adminCToken);
+    recordExchange(
+      "pr1_tenant_c_patch",
+      "tenant",
+      await api(
+        baseUrl,
+        "PATCH",
+        "/api/v1/tenant",
+        {
+          Authorization: `Bearer ${adminCToken}`,
+          "Idempotency-Key": `live-tenant-c-patch-${nonce}`,
+        },
+        {
+          name: "Live Registration Tenant Renamed",
+          allow_self_registration: true,
+        },
+      ),
+      200,
+      "application/json",
+    );
     const registerValue = recordExchange(
       "register",
       "auth-session-response",
@@ -631,13 +687,12 @@ async function main(): Promise<void> {
       201,
       "application/json",
     );
-    tokens.push(
-      stringField(
-        objectValue(registerValue.value, "register"),
-        "access_token",
-        "register",
-      ),
+    const userCToken = stringField(
+      objectValue(registerValue.value, "register"),
+      "access_token",
+      "register",
     );
+    tokens.push(userCToken);
     recordExchange(
       "validation_unknown_field",
       "problem",
@@ -656,6 +711,500 @@ async function main(): Promise<void> {
       400,
       "application/problem+json",
     );
+    const pr1Login = recordExchange(
+      "pr1_login_admin_a",
+      "auth-session-response",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/auth/login",
+        {},
+        { tenant_slug: slugA, email: emailA, password: adminPassword },
+      ),
+      200,
+      "application/json",
+    );
+    const adminAToken = stringField(
+      objectValue(pr1Login.value, "pr1Login"),
+      "access_token",
+      "pr1Login",
+    );
+    tokens.push(adminAToken);
+    const authA = { Authorization: `Bearer ${adminAToken}` };
+    const pr1Key = (suffix: string): string => `live-pr1-${suffix}-${nonce}`;
+
+    recordExchange(
+      "pr1_get_tenant",
+      "tenant",
+      await api(baseUrl, "GET", "/api/v1/tenant", authA, undefined),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_update_tenant",
+      "tenant",
+      await api(
+        baseUrl,
+        "PATCH",
+        "/api/v1/tenant",
+        { ...authA, "Idempotency-Key": pr1Key("tenant-update") },
+        {
+          name: "Live Differential Tenant A Renamed",
+          allow_self_registration: true,
+        },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_list_organizations_initial",
+      "organization-list",
+      await api(baseUrl, "GET", "/api/v1/organizations", authA, undefined),
+      200,
+      "application/json",
+    );
+    const organizationSlug = `live-org-${nonce}`;
+    const createdOrganization = recordExchange(
+      "pr1_create_organization",
+      "organization",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/organizations",
+        { ...authA, "Idempotency-Key": pr1Key("org-create") },
+        { slug: organizationSlug, name: "Live Org" },
+      ),
+      201,
+      "application/json",
+    );
+    const organizationId = stringField(
+      objectValue(createdOrganization.value, "organization"),
+      "id",
+      "organization",
+    );
+    recordExchange(
+      "pr1_get_organization",
+      "organization",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/organizations/${organizationId}`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_update_organization",
+      "organization",
+      await api(
+        baseUrl,
+        "PATCH",
+        `/api/v1/organizations/${organizationId}`,
+        { ...authA, "Idempotency-Key": pr1Key("org-update") },
+        { name: "Live Org Updated" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_transition_organization_suspended",
+      "organization",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/organizations/${organizationId}/transitions`,
+        { ...authA, "Idempotency-Key": pr1Key("org-suspend") },
+        { to_status: "suspended" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_transition_organization_active",
+      "organization",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/organizations/${organizationId}/transitions`,
+        { ...authA, "Idempotency-Key": pr1Key("org-active") },
+        { to_status: "active" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_list_principals_initial",
+      "principal-list",
+      await api(baseUrl, "GET", "/api/v1/principals", authA, undefined),
+      200,
+      "application/json",
+    );
+    const principalEmail = `live-principal-${nonce}@example.com`;
+    const createdPrincipal = recordExchange(
+      "pr1_create_principal",
+      "principal",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/principals",
+        { ...authA, "Idempotency-Key": pr1Key("principal-create") },
+        {
+          kind: "human",
+          email: principalEmail,
+          display_name: "Live Principal",
+        },
+      ),
+      201,
+      "application/json",
+    );
+    const principalId = stringField(
+      objectValue(createdPrincipal.value, "principal"),
+      "id",
+      "principal",
+    );
+    recordExchange(
+      "pr1_get_principal",
+      "principal",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/principals/${principalId}`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_update_principal",
+      "principal",
+      await api(
+        baseUrl,
+        "PATCH",
+        `/api/v1/principals/${principalId}`,
+        { ...authA, "Idempotency-Key": pr1Key("principal-update") },
+        { email: null, display_name: "Live Principal Updated" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_transition_principal_suspended",
+      "principal",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/principals/${principalId}/transitions`,
+        { ...authA, "Idempotency-Key": pr1Key("principal-suspend") },
+        { to_status: "suspended" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_transition_principal_active",
+      "principal",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/principals/${principalId}/transitions`,
+        { ...authA, "Idempotency-Key": pr1Key("principal-active") },
+        { to_status: "active" },
+      ),
+      200,
+      "application/json",
+    );
+    const createdCredential = recordExchange(
+      "pr1_create_credential",
+      "credential",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/principals/${principalId}/credentials`,
+        { ...authA, "Idempotency-Key": pr1Key("credential-create") },
+        { credential_kind: "api_token", secret: credentialSecret },
+      ),
+      201,
+      "application/json",
+    );
+    const credentialId = stringField(
+      objectValue(createdCredential.value, "credential"),
+      "id",
+      "credential",
+    );
+    recordExchange(
+      "pr1_list_credentials",
+      "credential-list",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/principals/${principalId}/credentials`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_revoke_credential",
+      "credential",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/principals/${principalId}/credentials/${credentialId}/revoke`,
+        { ...authA, "Idempotency-Key": pr1Key("credential-revoke") },
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    const spaceSlug = `live-space-${nonce}`;
+    const createdSpace = recordExchange(
+      "pr1_create_space",
+      "space",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/spaces",
+        { ...authA, "Idempotency-Key": pr1Key("space-create") },
+        {
+          organization_id: organizationId,
+          slug: spaceSlug,
+          name: "Live Space",
+          visibility: "private",
+        },
+      ),
+      201,
+      "application/json",
+    );
+    const spaceId = stringField(
+      objectValue(createdSpace.value, "space"),
+      "id",
+      "space",
+    );
+    recordExchange(
+      "pr1_list_spaces",
+      "space-list",
+      await api(baseUrl, "GET", "/api/v1/spaces", authA, undefined),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_get_space",
+      "space",
+      await api(baseUrl, "GET", `/api/v1/spaces/${spaceId}`, authA, undefined),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_update_space",
+      "space",
+      await api(
+        baseUrl,
+        "PATCH",
+        `/api/v1/spaces/${spaceId}`,
+        { ...authA, "Idempotency-Key": pr1Key("space-update") },
+        { name: "Live Space Updated" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_transition_space_archived",
+      "space",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/spaces/${spaceId}/transitions`,
+        { ...authA, "Idempotency-Key": pr1Key("space-archived") },
+        { to_status: "archived" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_transition_space_active",
+      "space",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/spaces/${spaceId}/transitions`,
+        { ...authA, "Idempotency-Key": pr1Key("space-active") },
+        { to_status: "active" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_list_policies_initial",
+      "space-policy-list",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/spaces/${spaceId}/policies`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    const createdPolicy = recordExchange(
+      "pr1_create_policy",
+      "space-policy",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/spaces/${spaceId}/policies`,
+        { ...authA, "Idempotency-Key": pr1Key("policy-create") },
+        {
+          effect: "allow",
+          principal_id: principalId,
+          principal_kind: "human",
+          capability_id: "space.content.read",
+        },
+      ),
+      201,
+      "application/json",
+    );
+    const policyId = stringField(
+      objectValue(createdPolicy.value, "policy"),
+      "id",
+      "policy",
+    );
+    recordExchange(
+      "pr1_list_policies",
+      "space-policy-list",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/spaces/${spaceId}/policies`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_update_policy",
+      "space-policy",
+      await api(
+        baseUrl,
+        "PATCH",
+        `/api/v1/spaces/${spaceId}/policies/${policyId}`,
+        { ...authA, "Idempotency-Key": pr1Key("policy-update") },
+        { effect: "deny" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_get_configuration",
+      "space-configuration",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/spaces/${spaceId}/configuration`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_put_configuration",
+      "space-configuration",
+      await api(
+        baseUrl,
+        "PUT",
+        `/api/v1/spaces/${spaceId}/configuration`,
+        { ...authA, "Idempotency-Key": pr1Key("configuration-put") },
+        {
+          version: 1,
+          require_approval_for_high_risk: false,
+          allow_agent_autonomy: true,
+        },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr1_problem_400_capability",
+      "problem",
+      await api(
+        baseUrl,
+        "PATCH",
+        `/api/v1/spaces/${spaceId}/policies/${policyId}`,
+        authA,
+        { capability_id: "invalid" },
+      ),
+      400,
+      "application/problem+json",
+    );
+    recordExchange(
+      "pr1_problem_401",
+      "problem",
+      await api(baseUrl, "GET", "/api/v1/tenant", {}, undefined),
+      401,
+      "application/problem+json",
+    );
+    recordExchange(
+      "pr1_problem_403",
+      "problem",
+      await api(
+        baseUrl,
+        "GET",
+        "/api/v1/principals",
+        { Authorization: `Bearer ${userCToken}` },
+        undefined,
+      ),
+      403,
+      "application/problem+json",
+    );
+    recordExchange(
+      "pr1_problem_404",
+      "problem",
+      await api(
+        baseUrl,
+        "GET",
+        "/api/v1/organizations/org_01900000-0000-7000-8000-000000000001",
+        authA,
+        undefined,
+      ),
+      404,
+      "application/problem+json",
+    );
+    recordExchange(
+      "pr1_problem_409_conflict",
+      "problem",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/organizations",
+        { ...authA, "Idempotency-Key": pr1Key("org-duplicate") },
+        { slug: organizationSlug, name: "Duplicate Live Org" },
+      ),
+      409,
+      "application/problem+json",
+    );
+    recordExchange(
+      "pr1_problem_412",
+      "problem",
+      await api(
+        baseUrl,
+        "PUT",
+        `/api/v1/spaces/${spaceId}/configuration`,
+        authA,
+        {
+          version: 1,
+          require_approval_for_high_risk: true,
+          allow_agent_autonomy: false,
+        },
+      ),
+      412,
+      "application/problem+json",
+    );
     if (tenantAId.length === 0) {
       throw new Error("tenant id must not be empty");
     }
@@ -667,6 +1216,7 @@ async function main(): Promise<void> {
       tokenPepper,
       appPassword,
       adminPassword,
+      credentialSecret,
       ...tokens,
     ];
     for (const secret of secrets) {
@@ -728,6 +1278,28 @@ async function main(): Promise<void> {
     );
     ajv.addSchema(objectValue(document, filename));
   }
+  const listEnvelopes: Record<string, string> = {
+    "organization-list": "organization",
+    "principal-list": "principal",
+    "credential-list": "credential",
+    "space-list": "space",
+    "space-policy-list": "space-policy",
+  };
+  for (const [listName, itemName] of Object.entries(listEnvelopes)) {
+    ajv.addSchema({
+      $id: `https://schemas.jixia.dev/v1/${listName}.schema.json`,
+      type: "object",
+      additionalProperties: false,
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array",
+          items: { $ref: `https://schemas.jixia.dev/v1/${itemName}.schema.json` },
+        },
+        next_cursor: { anyOf: [{ type: "string" }, { type: "null" }] },
+      },
+    });
+  }
   const errorCodes = [
     "UNAUTHENTICATED",
     "FORBIDDEN",
@@ -787,7 +1359,42 @@ async function main(): Promise<void> {
       errors: z.array(errorDetailZod).optional(),
     })
     .strict();
-  const zodSchemas: Record<string, SafeParser> = schemaRegistry;
+  const listZodSchemas: Record<string, SafeParser> = {
+    "organization-list": z
+      .object({
+        items: z.array(schemaRegistry["organization"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "principal-list": z
+      .object({
+        items: z.array(schemaRegistry["principal"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "credential-list": z
+      .object({
+        items: z.array(schemaRegistry["credential"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "space-list": z
+      .object({
+        items: z.array(schemaRegistry["space"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "space-policy-list": z
+      .object({
+        items: z.array(schemaRegistry["space-policy"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+  };
+  const zodSchemas: Record<string, SafeParser> = {
+    ...schemaRegistry,
+    ...listZodSchemas,
+  };
   const failures: string[] = [];
   let accepted = 0;
   let problemCount = 0;

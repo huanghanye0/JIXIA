@@ -90,6 +90,7 @@ EXPECTED_WORKSPACE_MEMBERS = [
     "crates/contracts",
     "crates/kernel-boundary",
     "crates/domain-identity",
+    "crates/domain-space",
     "crates/kernel",
     "apps/server",
 ]
@@ -517,8 +518,8 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
         "scripts/verify_contracts.py", "contracts/fixtures/boundary/cases.jsonl",
         "docker-compose.yml", "migrations/0001_core_schema.sql",
         "migrations/0002_wave0_runtime_support.sql",
-        "crates/domain-identity/Cargo.toml", "crates/kernel/Cargo.toml",
-        "apps/server/Cargo.toml",
+        "crates/domain-identity/Cargo.toml", "crates/domain-space/Cargo.toml",
+        "crates/kernel/Cargo.toml", "apps/server/Cargo.toml",
     ] + EXPECTED_CORE_DOCS + ADR_FILES
     for item in required_files:
         if not (ROOT / item).is_file():
@@ -1458,12 +1459,20 @@ def check_rust_and_deps(failures: list[str]) -> None:
             failures.append(
                 f"crates/domain-identity production dependencies must be exactly {sorted(expected_domain_deps)}, found {sorted(deps)}"
             )
+    domain_space_manifest = parsed_manifests.get("crates/domain-space/Cargo.toml")
+    if domain_space_manifest is not None:
+        deps = set(domain_space_manifest.get("dependencies", {}).keys())
+        expected_domain_space_deps = {"jixia-contracts", "jixia-kernel-boundary", "thiserror"}
+        if deps != expected_domain_space_deps:
+            failures.append(
+                f"crates/domain-space production dependencies must be exactly {sorted(expected_domain_space_deps)}, found {sorted(deps)}"
+            )
     kernel_manifest = parsed_manifests.get("crates/kernel/Cargo.toml")
     if kernel_manifest is not None:
         deps = set(kernel_manifest.get("dependencies", {}).keys())
         dev_deps = set(kernel_manifest.get("dev-dependencies", {}).keys())
         allowed_kernel = {
-            "jixia-contracts", "jixia-kernel-boundary", "jixia-domain-identity",
+            "jixia-contracts", "jixia-kernel-boundary", "jixia-domain-identity", "jixia-domain-space",
             "sqlx", "jiff", "jiff-sqlx", "uuid", "serde", "serde_json", "argon2",
             "sha2", "hmac", "subtle", "secrecy", "zeroize", "base64", "rand", "tracing", "thiserror",
         }

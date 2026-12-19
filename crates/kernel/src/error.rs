@@ -1,5 +1,6 @@
 use jixia_contracts::ContractError;
 use jixia_domain_identity::IdentityError;
+use jixia_domain_space::SpaceError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -34,6 +35,8 @@ pub enum KernelError {
     Identity(#[from] IdentityError),
     #[error("contract error: {0}")]
     Contract(#[from] ContractError),
+    #[error("space error: {0}")]
+    Space(#[from] SpaceError),
 }
 
 impl KernelError {

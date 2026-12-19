@@ -1,13 +1,15 @@
 use crate::config::ConfigError;
 use crate::{
-    handlers::{auth, system},
+    handlers::{
+        auth, credentials, organizations, principals, spaces, system, tenant as tenant_handlers,
+    },
     middleware,
 };
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use http::header;
 use jixia_kernel::{AuthService, DbPools, KernelError};
@@ -63,6 +65,66 @@ pub fn router(state: AppState) -> Router {
     let tenant = Router::new()
         .route("/api/v1/auth/me", get(auth::me))
         .route("/api/v1/auth/logout", post(auth::logout))
+        .route(
+            "/api/v1/tenant",
+            get(tenant_handlers::get_self_tenant).patch(tenant_handlers::update_self_tenant),
+        )
+        .route(
+            "/api/v1/organizations",
+            get(organizations::list_organizations).post(organizations::create_organization),
+        )
+        .route(
+            "/api/v1/organizations/{organization_id}",
+            get(organizations::get_organization).patch(organizations::update_organization),
+        )
+        .route(
+            "/api/v1/organizations/{organization_id}/transitions",
+            post(organizations::transition_organization),
+        )
+        .route(
+            "/api/v1/principals",
+            get(principals::list_principals).post(principals::create_principal),
+        )
+        .route(
+            "/api/v1/principals/{principal_id}",
+            get(principals::get_principal).patch(principals::update_principal),
+        )
+        .route(
+            "/api/v1/principals/{principal_id}/transitions",
+            post(principals::transition_principal),
+        )
+        .route(
+            "/api/v1/principals/{principal_id}/credentials",
+            get(credentials::list_credentials).post(credentials::create_credential),
+        )
+        .route(
+            "/api/v1/principals/{principal_id}/credentials/{credential_id}/revoke",
+            post(credentials::revoke_credential),
+        )
+        .route(
+            "/api/v1/spaces",
+            get(spaces::list_spaces).post(spaces::create_space),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}",
+            get(spaces::get_space).patch(spaces::update_space),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/transitions",
+            post(spaces::transition_space),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/policies",
+            get(spaces::list_space_policies).post(spaces::create_space_policy),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/policies/{policy_id}",
+            patch(spaces::update_space_policy),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/configuration",
+            get(spaces::get_space_configuration).put(spaces::put_space_configuration),
+        )
         .route_layer(from_fn_with_state(state.clone(), middleware::tenant_auth));
     let system = Router::new()
         .route("/api/v1/system/tenants", post(system::create_tenant))

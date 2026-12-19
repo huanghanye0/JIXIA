@@ -1,6 +1,7 @@
 use jixia_contracts::{
-    ErrorCode, ErrorDetail, InitialAdmin, LoginRequest, Problem, RegisterRequest,
-    SystemBootstrapAdminRequest, SystemTenantCreateRequest,
+    CredentialCreateRequest, ErrorCode, ErrorDetail, InitialAdmin, ListResponse, LoginRequest,
+    PatchField, Problem, RegisterRequest, SpaceConfigurationPutRequest,
+    SystemBootstrapAdminRequest, SystemTenantCreateRequest, Tenant,
 };
 use serde_json::json;
 
@@ -123,4 +124,39 @@ fn request_debug_output_redacts_passwords_and_problem_codes_are_frozen() {
     .expect("problem serialization");
     raw_problem["unknown"] = json!(true);
     assert!(serde_json::from_value::<Problem>(raw_problem).is_err());
+}
+
+#[test]
+fn wave1_request_debug_redaction_and_list_response_strictness() {
+    let request = CredentialCreateRequest {
+        credential_kind: jixia_contracts::CredentialKind::ApiToken,
+        secret: "credential-debug-canary".to_owned(),
+        expires_at: PatchField::Missing,
+    };
+    let debug = format!("{request:?}");
+    assert!(!debug.contains("credential-debug-canary"));
+    assert!(debug.contains("[REDACTED]"));
+    let parsed: CredentialCreateRequest = serde_json::from_value(json!({
+        "credential_kind": "api_token",
+        "secret": "credential-debug-canary"
+    }))
+    .expect("valid credential request");
+    assert_eq!(parsed.expires_at, PatchField::Missing);
+    assert!(
+        serde_json::from_value::<SpaceConfigurationPutRequest>(json!({
+            "version": 0,
+            "require_approval_for_high_risk": true,
+            "allow_agent_autonomy": false
+        }))
+        .is_err()
+    );
+    let list = ListResponse::<Tenant> {
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    let serialized = serde_json::to_value(&list).expect("list serialization");
+    assert!(serialized.get("next_cursor").is_none());
+    let mut raw = serialized;
+    raw["unknown"] = json!(true);
+    assert!(serde_json::from_value::<ListResponse<Tenant>>(raw).is_err());
 }
