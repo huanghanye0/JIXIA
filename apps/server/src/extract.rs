@@ -33,7 +33,13 @@ where
         let bytes = Bytes::from_request(req, state)
             .await
             .map_err(|_| HttpError::validation())?;
-        let value = serde_json::from_slice(&bytes).map_err(|_| HttpError::validation())?;
+        let value = serde_json::from_slice(&bytes).map_err(|error| {
+            if error.to_string().contains("INVALID_DELEGATION") {
+                HttpError::validation_detail("INVALID_DELEGATION: invalid delegation request")
+            } else {
+                HttpError::validation()
+            }
+        })?;
         Ok(Self {
             value,
             digest: request_digest(&bytes),

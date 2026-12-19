@@ -91,8 +91,17 @@ EXPECTED_WORKSPACE_MEMBERS = [
     "crates/kernel-boundary",
     "crates/domain-identity",
     "crates/domain-space",
+    "crates/domain-authz",
+    "crates/domain-audit",
+    "crates/domain-resources",
     "crates/kernel",
     "apps/server",
+]
+
+EXPECTED_WAVE2_DOMAIN_CRATES = [
+    "domain-authz",
+    "domain-audit",
+    "domain-resources",
 ]
 
 EXPECTED_CI_JOBS = {
@@ -518,7 +527,10 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
         "scripts/verify_contracts.py", "contracts/fixtures/boundary/cases.jsonl",
         "docker-compose.yml", "migrations/0001_core_schema.sql",
         "migrations/0002_wave0_runtime_support.sql",
+        "migrations/0003_wave2_approval_requests.sql",
         "crates/domain-identity/Cargo.toml", "crates/domain-space/Cargo.toml",
+        "crates/domain-authz/Cargo.toml", "crates/domain-audit/Cargo.toml",
+        "crates/domain-resources/Cargo.toml",
         "crates/kernel/Cargo.toml", "apps/server/Cargo.toml",
     ] + EXPECTED_CORE_DOCS + ADR_FILES
     for item in required_files:
@@ -935,6 +947,131 @@ def check_migrations(failures: list[str]) -> None:
         failures.append("migration SQL must not contain hardcoded passwords")
     if re.search(r"\b(?:BEGIN|COMMIT)\s*;", runtime_text, re.IGNORECASE):
         failures.append("migrations must not contain explicit BEGIN/COMMIT; SQLx wraps transactions")
+
+    approval_path = ROOT / "migrations/0003_wave2_approval_requests.sql"
+    if not approval_path.is_file():
+        failures.append("missing migrations/0003_wave2_approval_requests.sql")
+    else:
+        approval_text = approval_path.read_text(encoding="utf-8")
+        approval_flat = re.sub(r"\s+", " ", approval_text).lower()
+        approval_fragments = [
+            "CREATE TABLE runtime.approval_requests (",
+            "status IN ('pending', 'approved', 'rejected', 'expired')",
+            "correlation_id UUID NOT NULL",
+            "CONSTRAINT approval_requests_tenant_id_key UNIQUE (tenant_id, id)",
+            "CONSTRAINT approval_requests_decision_consistency_check CHECK",
+            "CONSTRAINT approval_requests_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id)",
+            "CONSTRAINT approval_requests_requester_fkey FOREIGN KEY (tenant_id, requester_principal_id) REFERENCES core.principals(tenant_id, id)",
+            "CONSTRAINT approval_requests_space_fkey FOREIGN KEY (tenant_id, space_id) REFERENCES core.spaces(tenant_id, id)",
+            "CONSTRAINT approval_requests_resource_fkey FOREIGN KEY (tenant_id, resource_id) REFERENCES core.resources(tenant_id, id)",
+            "CONSTRAINT approval_requests_decided_by_fkey FOREIGN KEY (tenant_id, decided_by_principal_id) REFERENCES core.principals(tenant_id, id)",
+            "ALTER TABLE runtime.approval_requests ENABLE ROW LEVEL SECURITY;",
+            "ALTER TABLE runtime.approval_requests FORCE ROW LEVEL SECURITY;",
+            "CREATE POLICY approval_requests_tenant_isolation ON runtime.approval_requests",
+            "REVOKE ALL ON runtime.approval_requests FROM PUBLIC;",
+            "GRANT SELECT, INSERT, UPDATE ON runtime.approval_requests TO jixia_app;",
+        ]
+        for fragment in approval_fragments:
+            if fragment.lower() not in approval_flat:
+                failures.append(
+                    f"0003_wave2_approval_requests.sql missing invariant fragment: {fragment}"
+                )
+        if not re.search(
+            r"CREATE POLICY approval_requests_tenant_isolation ON runtime\.approval_requests\s+"
+            r"USING\s+\([^;]*app\.current_tenant_id[^;]*\)\s+"
+            r"WITH CHECK\s+\([^;]*app\.current_tenant_id[^;]*\);",
+            approval_text,
+            re.DOTALL | re.IGNORECASE,
+        ):
+            failures.append(
+                "0003_wave2_approval_requests.sql policy must use fail-closed tenant_isolation USING/WITH CHECK"
+            )
+        approval_statements = split_sql_statements(approval_text)
+        approval_allowed_patterns = [
+            r"^CREATE\s+TABLE\b",
+            r"^CREATE\s+INDEX\b",
+            r"^ALTER\s+TABLE\b",
+            r"^CREATE\s+POLICY\b",
+            r"^GRANT\b",
+            r"^REVOKE\b",
+        ]
+        expected_approval_grants = {
+            ("jixia_app", "TABLE", "runtime.approval_requests", "SELECT"),
+            ("jixia_app", "TABLE", "runtime.approval_requests", "INSERT"),
+            ("jixia_app", "TABLE", "runtime.approval_requests", "UPDATE"),
+        }
+        actual_approval_grants: list[tuple[str, str, str, str]] = []
+        for statement in approval_statements:
+            if not any(
+                re.match(pattern, statement, re.IGNORECASE)
+                for pattern in approval_allowed_patterns
+            ):
+                failures.append(
+                    "0003_wave2_approval_requests.sql contains an unexpected statement: "
+                    + statement[:80]
+                )
+                continue
+            stripped = statement.strip()
+            lower = stripped.lower()
+            if lower.startswith("create table"):
+                if not re.match(
+                    r"^CREATE\s+TABLE\s+runtime\.approval_requests\b",
+                    stripped,
+                    re.IGNORECASE,
+                ):
+                    failures.append(
+                        "0003_wave2_approval_requests.sql must only create runtime.approval_requests"
+                    )
+            elif lower.startswith("create index"):
+                if "runtime.approval_requests" not in lower:
+                    failures.append(
+                        "0003_wave2_approval_requests.sql index must target runtime.approval_requests"
+                    )
+            elif lower.startswith("alter table") or lower.startswith("create policy"):
+                if "runtime.approval_requests" not in lower:
+                    failures.append(
+                        "0003_wave2_approval_requests.sql must only alter policy on runtime.approval_requests"
+                    )
+                if re.search(r"\b(?:core|public)\.", lower):
+                    failures.append(
+                        "0003_wave2_approval_requests.sql must not modify core or public schemas"
+                    )
+            elif lower.startswith("grant"):
+                if re.search(r"\bWITH\s+GRANT\s+OPTION\b", stripped, re.IGNORECASE):
+                    failures.append("GRANT ... WITH GRANT OPTION is forbidden in 0003 migration")
+                try:
+                    for grant in parse_grant_statement(stripped):
+                        if grant[1] != "TABLE" or grant[2] != "runtime.approval_requests":
+                            failures.append(
+                                "0003_wave2_approval_requests.sql GRANT targets a forbidden object: "
+                                + str(grant)
+                            )
+                        actual_approval_grants.append(grant)
+                except ValueError as error:
+                    failures.append(
+                        f"unparseable GRANT statement in 0003 migration: {error}"
+                    )
+            elif lower.startswith("revoke"):
+                if not re.fullmatch(
+                    r"REVOKE\s+ALL\s+ON\s+runtime\.approval_requests\s+FROM\s+PUBLIC\s*",
+                    stripped,
+                    re.IGNORECASE,
+                ):
+                    failures.append(
+                        "0003_wave2_approval_requests.sql only allows REVOKE ALL ON runtime.approval_requests FROM PUBLIC"
+                    )
+        if len(actual_approval_grants) != len(set(actual_approval_grants)) or set(
+            actual_approval_grants
+        ) != expected_approval_grants:
+            failures.append(
+                "0003_wave2_approval_requests.sql GRANT set mismatch: "
+                f"found={sorted(set(actual_approval_grants))}"
+            )
+        if re.search(r"\bPASSWORD\b", approval_text, re.IGNORECASE):
+            failures.append("0003 migration SQL must not contain hardcoded passwords")
+        if re.search(r"\b(?:BEGIN|COMMIT)\s*;", approval_text, re.IGNORECASE):
+            failures.append("migrations must not contain explicit BEGIN/COMMIT; SQLx wraps transactions")
+
 
 def check_ci(failures: list[str]) -> None:
     path = ROOT / ".github/workflows/ci.yml"
@@ -1467,12 +1604,30 @@ def check_rust_and_deps(failures: list[str]) -> None:
             failures.append(
                 f"crates/domain-space production dependencies must be exactly {sorted(expected_domain_space_deps)}, found {sorted(deps)}"
             )
+    for crate_name in EXPECTED_WAVE2_DOMAIN_CRATES:
+        manifest = parsed_manifests.get(f"crates/{crate_name}/Cargo.toml")
+        if manifest is None:
+            failures.append(f"missing manifest for crates/{crate_name}")
+            continue
+        deps = set(manifest.get("dependencies", {}).keys())
+        expected_deps = {"jixia-contracts", "jixia-kernel-boundary", "thiserror"}
+        if deps != expected_deps:
+            failures.append(
+                f"crates/{crate_name} production dependencies must be exactly {sorted(expected_deps)}, found {sorted(deps)}"
+            )
+        dev_deps = set(manifest.get("dev-dependencies", {}).keys())
+        if not dev_deps <= {"proptest"}:
+            failures.append(
+                f"crates/{crate_name} dev dependencies not allowed: {sorted(dev_deps - {'proptest'})}"
+            )
     kernel_manifest = parsed_manifests.get("crates/kernel/Cargo.toml")
     if kernel_manifest is not None:
         deps = set(kernel_manifest.get("dependencies", {}).keys())
         dev_deps = set(kernel_manifest.get("dev-dependencies", {}).keys())
         allowed_kernel = {
-            "jixia-contracts", "jixia-kernel-boundary", "jixia-domain-identity", "jixia-domain-space",
+            "jixia-contracts", "jixia-kernel-boundary", "jixia-domain-identity",
+            "jixia-domain-space", "jixia-domain-authz", "jixia-domain-audit",
+            "jixia-domain-resources",
             "sqlx", "jiff", "jiff-sqlx", "uuid", "serde", "serde_json", "argon2",
             "sha2", "hmac", "subtle", "secrecy", "zeroize", "base64", "rand", "tracing", "thiserror",
         }

@@ -603,6 +603,46 @@ async fn run(
             .await?;
             println!("AUDIT_DECISION_COUNT={count}");
         }
+        ["resource-count", tenant, display_name] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.resources WHERE tenant_id=$1 AND display_name=$2",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(display_name)
+            .fetch_one(&mut *connection)
+            .await?;
+            println!("RESOURCE_COUNT={count}");
+        }
+        ["approval-request-count", tenant, actor, status] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let actor_id = PrincipalId::parse(actor)?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM runtime.approval_requests WHERE tenant_id=$1 AND requester_principal_id=$2 AND status=$3",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(actor_id.as_uuid())
+            .bind(status)
+            .fetch_one(&mut *connection)
+            .await?;
+            println!("APPROVAL_REQUEST_COUNT={count}");
+        }
+        ["set-resource-status", tenant, resource, status] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let resource_id = jixia_contracts::ResourceId::parse(resource)?;
+            if !matches!(*status, "active" | "archived" | "deleted") {
+                return Err("invalid resource status".into());
+            }
+            let result = sqlx::query(
+                "UPDATE core.resources SET status=$1, updated_at=now(), version=version+1 WHERE tenant_id=$2 AND id=$3",
+            )
+            .bind(*status)
+            .bind(tenant_id.as_uuid())
+            .bind(resource_id.as_uuid())
+            .execute(&mut *connection)
+            .await?;
+            require_one(result.rows_affected(), "resource")?;
+        }
         ["deadlock-count"] => {
             let deadlocks: i64 = sqlx::query_scalar(
                 "SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()",

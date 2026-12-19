@@ -1,4 +1,4 @@
-use jixia_contracts::ContractError;
+use jixia_contracts::{ApprovalRequestId, ContractError};
 use jixia_domain_identity::IdentityError;
 use jixia_domain_space::SpaceError;
 use thiserror::Error;
@@ -37,6 +37,10 @@ pub enum KernelError {
     Contract(#[from] ContractError),
     #[error("space error: {0}")]
     Space(#[from] SpaceError),
+    #[error("approval required: {approval_request_id}")]
+    ApprovalRequired {
+        approval_request_id: ApprovalRequestId,
+    },
 }
 
 impl KernelError {

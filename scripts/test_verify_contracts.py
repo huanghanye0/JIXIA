@@ -13,11 +13,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 from collections.abc import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATION_0002 = Path("migrations/0002_wave0_runtime_support.sql")
+MIGRATION_0003 = Path("migrations/0003_wave2_approval_requests.sql")
 SKIP_NAMES = {
     ".git",
     "node_modules",
@@ -130,14 +132,51 @@ def check_baseline(failures: list[str]) -> None:
             )
 
 
+CASES_0003: list[tuple[str, Callable[[str], str]]] = [
+    (
+        "wave2_remove_force_rls",
+        remove_line("ALTER TABLE runtime.approval_requests FORCE ROW LEVEL SECURITY;"),
+    ),
+    (
+        "wave2_remove_enable_rls",
+        remove_line("ALTER TABLE runtime.approval_requests ENABLE ROW LEVEL SECURITY;"),
+    ),
+    (
+        "wave2_append_delete_grant",
+        append_sql("GRANT DELETE ON runtime.approval_requests TO jixia_app;"),
+    ),
+    (
+        "wave2_append_all_privileges",
+        append_sql("GRANT ALL PRIVILEGES ON runtime.approval_requests TO jixia_app;"),
+    ),
+    (
+        "wave2_append_public_select",
+        append_sql("GRANT SELECT ON runtime.approval_requests TO PUBLIC;"),
+    ),
+    (
+        "wave2_append_core_table_grant",
+        append_sql("GRANT SELECT ON core.resources TO jixia_app;"),
+    ),
+    (
+        "wave2_remove_select_insert_update_grant",
+        remove_line("GRANT SELECT, INSERT, UPDATE ON runtime.approval_requests TO jixia_app;"),
+    ),
+    (
+        "wave2_append_core_alter",
+        append_sql("ALTER TABLE core.audit_logs DISABLE ROW LEVEL SECURITY;"),
+    ),
+]
+
+
 def check_negative_case(
     name: str,
     mutate: Callable[[str], str],
     failures: list[str],
+    migration_path: Path = MIGRATION_0002,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix=f"jixia-verify-{name}-") as temp:
         snapshot = copy_snapshot(Path(temp))
-        migration = snapshot / MIGRATION_0002
+        migration = snapshot / migration_path
         original = migration.read_text(encoding="utf-8")
         try:
             mutated = mutate(original)
@@ -228,22 +267,73 @@ def check_domain_space_boundaries(failures: list[str]) -> None:
                 print(f"NEGATIVE_DOMAIN_SPACE_REJECTED case={name} rc={result.returncode}")
 
 
+def check_wave2_domain_boundaries(failures: list[str]) -> None:
+    for crate_name in ["domain-authz", "domain-audit", "domain-resources"]:
+        cases = [
+            (
+                f"{crate_name}_sqlx",
+                "sqlx.workspace = true\n",
+                f"crates/{crate_name} production dependencies must be exactly",
+            ),
+            (
+                f"{crate_name}_cross_domain",
+                'jixia-domain-identity = { path = "../domain-identity" }\n',
+                f"crates/{crate_name} production dependencies must be exactly",
+            ),
+            (
+                f"{crate_name}_remove_thiserror",
+                None,
+                f"crates/{crate_name} production dependencies must be exactly",
+            ),
+        ]
+        for name, addition, expected in cases:
+            with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
+                snapshot = copy_snapshot(Path(temp))
+                manifest = snapshot / f"crates/{crate_name}/Cargo.toml"
+                original = manifest.read_text(encoding="utf-8")
+                if addition is None:
+                    mutated = original.replace("thiserror.workspace = true\n", "", 1)
+                    if mutated == original:
+                        failures.append(f"{name}: mutation setup failed to remove thiserror")
+                        continue
+                else:
+                    marker = "[dependencies]\n"
+                    if marker not in original:
+                        failures.append(f"{name}: missing dependencies table")
+                        continue
+                    mutated = original.replace(marker, marker + addition, 1)
+                manifest.write_text(mutated, encoding="utf-8")
+                result = run_guardrails(snapshot)
+                if result.returncode == 0 or expected not in result.stdout or "Traceback" in result.stderr:
+                    failures.append(f"{name}: domain crate dependency boundary was not rejected correctly")
+                else:
+                    print(f"NEGATIVE_WAVE2_DOMAIN_REJECTED case={name} rc={result.returncode}")
+
+
 def main() -> int:
     failures: list[str] = []
     check_baseline(failures)
     check_dependency_boundaries(failures)
     check_domain_space_boundaries(failures)
+    check_wave2_domain_boundaries(failures)
     for name, mutate in CASES:
         check_negative_case(name, mutate, failures)
+    for name, mutate in CASES_0003:
+        check_negative_case(name, mutate, failures, MIGRATION_0003)
     if failures:
         print(f"NEGATIVE_GUARDRAIL_SUITE_FAILED ({len(failures)} failures):")
         for failure in failures:
             print(f"  - {failure}")
         return 1
     print(
-        f"NEGATIVE_GUARDRAIL_SUITE_OK cases={len(CASES)} baseline=valid"
+        f"NEGATIVE_GUARDRAIL_SUITE_OK cases={len(CASES) + len(CASES_0003)} baseline=valid"
     )
     return 0
+
+
+class VerifyContractsGuardrailTest(unittest.TestCase):
+    def test_guardrail_negative_regression_suite(self) -> None:
+        self.assertEqual(main(), 0)
 
 
 if __name__ == "__main__":

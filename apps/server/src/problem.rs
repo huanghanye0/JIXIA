@@ -8,24 +8,33 @@ use jixia_kernel::KernelError;
 
 pub struct HttpError {
     code: ErrorCode,
-    detail: &'static str,
+    detail: String,
 }
 
 impl HttpError {
-    pub const fn validation() -> Self {
+    pub fn validation() -> Self {
         Self {
             code: ErrorCode::ValidationFailed,
-            detail: "invalid request",
+            detail: "invalid request".to_owned(),
         }
     }
-    pub const fn unauthenticated() -> Self {
+    pub fn unauthenticated() -> Self {
         Self {
             code: ErrorCode::Unauthenticated,
-            detail: "invalid credentials",
+            detail: "invalid credentials".to_owned(),
         }
     }
-    pub const fn new(code: ErrorCode, detail: &'static str) -> Self {
-        Self { code, detail }
+    pub fn new(code: ErrorCode, detail: &'static str) -> Self {
+        Self {
+            code,
+            detail: detail.to_owned(),
+        }
+    }
+    pub fn validation_detail(detail: &'static str) -> Self {
+        Self {
+            code: ErrorCode::ValidationFailed,
+            detail: detail.to_owned(),
+        }
     }
 }
 
@@ -62,10 +71,13 @@ fn error_code_from_str(raw: &str) -> ErrorCode {
 impl From<KernelError> for HttpError {
     fn from(error: KernelError) -> Self {
         match error {
-            KernelError::Request { code, detail } => Self { code, detail },
+            KernelError::Request { code, detail } => Self {
+                code,
+                detail: detail.to_owned(),
+            },
             KernelError::Identity(identity) => Self {
                 code: error_code_from_str(identity.code()),
-                detail: identity.detail(),
+                detail: identity.detail().to_owned(),
             },
             KernelError::Contract(contract) => Self {
                 code: if contract.code() == jixia_contracts::CODE_INVALID_STATE_TRANSITION {
@@ -73,19 +85,25 @@ impl From<KernelError> for HttpError {
                 } else {
                     ErrorCode::ValidationFailed
                 },
-                detail: "invalid contract value",
+                detail: "invalid contract value".to_owned(),
             },
             KernelError::Space(space) => Self {
                 code: error_code_from_str(space.code()),
-                detail: space.reason(),
+                detail: space.reason().to_owned(),
+            },
+            KernelError::ApprovalRequired {
+                approval_request_id,
+            } => Self {
+                code: ErrorCode::Forbidden,
+                detail: format!("approval required: {approval_request_id}"),
             },
             other if other.sqlstate().as_deref() == Some("23505") => Self {
                 code: ErrorCode::Conflict,
-                detail: "resource already exists",
+                detail: "resource already exists".to_owned(),
             },
             _ => Self {
                 code: ErrorCode::InternalError,
-                detail: "request could not be completed",
+                detail: "request could not be completed".to_owned(),
             },
         }
     }
@@ -99,7 +117,7 @@ impl IntoResponse for HttpError {
             title: title.to_owned(),
             status: status.as_u16(),
             code: self.code,
-            detail: Some(self.detail.to_owned()),
+            detail: Some(self.detail),
             instance: None,
             trace_id: None,
             errors: None,

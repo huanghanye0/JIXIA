@@ -1,8 +1,8 @@
 use crate::config::ConfigError;
 use crate::{
     handlers::{
-        auth, credentials, memberships, organizations, permissions, principals, role_assignments,
-        roles, spaces, system, tenant as tenant_handlers,
+        audit_logs, auth, authz, credentials, delegations, memberships, organizations, permissions,
+        principals, resources, role_assignments, roles, spaces, system, tenant as tenant_handlers,
     },
     middleware,
 };
@@ -172,6 +172,32 @@ pub fn router(state: AppState) -> Router {
             get(role_assignments::list_role_assignments)
                 .post(role_assignments::create_role_assignment),
         )
+        .route(
+            "/api/v1/delegation-grants",
+            get(delegations::list_delegation_grants).post(delegations::create_delegation_grant),
+        )
+        .route(
+            "/api/v1/delegation-grants/{grant_id}",
+            get(delegations::get_delegation_grant),
+        )
+        .route(
+            "/api/v1/delegation-grants/{grant_id}/revoke",
+            post(delegations::revoke_delegation_grant),
+        )
+        .route("/api/v1/authz/check", post(authz::check_authorization))
+        .route(
+            "/api/v1/resources",
+            get(resources::list_resources).post(resources::create_resource),
+        )
+        .route(
+            "/api/v1/resources/resolve",
+            post(resources::resolve_resource),
+        )
+        .route(
+            "/api/v1/resources/{resource_id}",
+            get(resources::get_resource),
+        )
+        .route("/api/v1/audit-logs", get(audit_logs::list_audit_logs))
         .route_layer(from_fn_with_state(state.clone(), middleware::tenant_auth));
     let system = Router::new()
         .route("/api/v1/system/tenants", post(system::create_tenant))

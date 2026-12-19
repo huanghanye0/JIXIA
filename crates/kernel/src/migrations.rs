@@ -10,6 +10,8 @@ const APP_ROLE_PASSWORD_ENV: &str = "JIXIA_APP_PASSWORD";
 const MIGRATION_LOCK_KEY: i64 = 0x4a49_5849_4100_0001;
 const MIGRATION_0001_SQL: &str = include_str!("../../../migrations/0001_core_schema.sql");
 const MIGRATION_0002_SQL: &str = include_str!("../../../migrations/0002_wave0_runtime_support.sql");
+const MIGRATION_0003_SQL: &str =
+    include_str!("../../../migrations/0003_wave2_approval_requests.sql");
 
 fn migrator() -> Migrator {
     let migrations = vec![
@@ -25,6 +27,13 @@ fn migrator() -> Migrator {
             Cow::Borrowed("wave0_runtime_support"),
             MigrationType::Simple,
             MIGRATION_0002_SQL.into_sql_str(),
+            false,
+        ),
+        Migration::new(
+            3,
+            Cow::Borrowed("wave2_approval_requests"),
+            MigrationType::Simple,
+            MIGRATION_0003_SQL.into_sql_str(),
             false,
         ),
     ];

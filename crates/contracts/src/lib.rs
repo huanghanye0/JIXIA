@@ -7,15 +7,16 @@ pub mod events;
 pub mod http_dto;
 pub mod id;
 pub use http_dto::{
-    CredentialCreateRequest, ErrorCode, ErrorDetail, InitialAdmin, LoginRequest,
+    AuthzCheckRequest, AuthzDecisionResponse, CredentialCreateRequest,
+    DelegationGrantCreateRequest, ErrorCode, ErrorDetail, InitialAdmin, LoginRequest,
     OrganizationCreateRequest, OrganizationMembershipCreateRequest,
     OrganizationMembershipUpdateRequest, OrganizationUpdateRequest, PatchField,
     PermissionCreateRequest, PrincipalCreateRequest, PrincipalUpdateRequest, Problem,
-    RegisterRequest, RoleAssignmentCreateRequest, RoleCreateRequest, RolePermissionBindRequest,
-    RoleUpdateRequest, SpaceConfigurationPutRequest, SpaceCreateRequest,
-    SpaceMembershipCreateRequest, SpacePolicyCreateRequest, SpacePolicyUpdateRequest,
-    SpaceUpdateRequest, StateTransitionRequest, SystemBootstrapAdminRequest,
-    SystemTenantCreateRequest, TenantUpdateRequest,
+    RegisterRequest, ResourceCreateRequest, ResourceResolveRequest, RoleAssignmentCreateRequest,
+    RoleCreateRequest, RolePermissionBindRequest, RoleUpdateRequest, SpaceConfigurationPutRequest,
+    SpaceCreateRequest, SpaceMembershipCreateRequest, SpacePolicyCreateRequest,
+    SpacePolicyUpdateRequest, SpaceUpdateRequest, StateTransitionRequest,
+    SystemBootstrapAdminRequest, SystemTenantCreateRequest, TenantUpdateRequest,
 };
 pub mod pagination;
 pub use pagination::{

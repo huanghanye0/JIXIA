@@ -49,7 +49,7 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
         sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'runtime'")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(runtime_tables, 2, "runtime table count");
+    assert_eq!(runtime_tables, 3, "runtime table count");
     let public_tables: i64 =
         sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
             .fetch_one(&pool)
@@ -68,7 +68,7 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
         sqlx::query_scalar("SELECT count(*) FROM jixia_meta._sqlx_migrations")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(applied_migrations, 2, "both migrations recorded once");
+    assert_eq!(applied_migrations, 3, "all migrations recorded once");
 
     let tables_without_force_rls: i64 = sqlx::query_scalar(
         "SELECT count(*) \
@@ -110,6 +110,32 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert_eq!(idempotency_policy_ok, 1, "idempotency scope policy");
+
+    let approval_policy_ok: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_policies \
+         WHERE schemaname = 'runtime' \
+           AND tablename = 'approval_requests' \
+           AND policyname = 'approval_requests_tenant_isolation' \
+           AND position('app.current_tenant_id' IN coalesce(qual, '')) > 0 \
+           AND position('app.current_tenant_id' IN coalesce(with_check, '')) > 0",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(approval_policy_ok, 1, "approval requests tenant policy");
+
+    let approval_constraint_names: String = sqlx::query_scalar(
+        "SELECT string_agg(conname, ',' ORDER BY conname) \
+         FROM pg_constraint \
+         WHERE conrelid = 'runtime.approval_requests'::regclass AND contype <> 'n'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        approval_constraint_names,
+        "approval_requests_capability_id_check,approval_requests_decided_by_fkey,approval_requests_decision_consistency_check,approval_requests_pkey,approval_requests_reason_code_check,approval_requests_requester_fkey,approval_requests_resource_fkey,approval_requests_space_fkey,approval_requests_status_check,approval_requests_tenant_fkey,approval_requests_tenant_id_key",
+        "approval_requests constraints must match migration 0003"
+    );
 
     let role_flags: (bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolcanlogin \
@@ -269,6 +295,31 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert_eq!(idempotency_privileges, (true, true, true, false));
+
+    let approval_privileges: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('jixia_app', 'runtime.approval_requests', 'SELECT'), \
+                has_table_privilege('jixia_app', 'runtime.approval_requests', 'INSERT'), \
+                has_table_privilege('jixia_app', 'runtime.approval_requests', 'UPDATE'), \
+                has_table_privilege('jixia_app', 'runtime.approval_requests', 'DELETE'), \
+                has_table_privilege('jixia_app', 'runtime.approval_requests', 'TRUNCATE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(approval_privileges, (true, true, true, false, false));
+
+    let public_approval_privileges: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_class c \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl \
+         WHERE n.nspname = 'runtime' AND c.relname = 'approval_requests' AND acl.grantee = 0",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        public_approval_privileges, 0,
+        "PUBLIC must not access approval_requests"
+    );
 
     pool.close().await;
     Ok(())
