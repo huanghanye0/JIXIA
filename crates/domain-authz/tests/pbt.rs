@@ -1,7 +1,8 @@
 use jixia_contracts::{
     effective_delegated_capabilities, evaluate, AuthorizationRequest, CapabilityId, Decision,
-    DelegationGrant, DelegationGrantId, DelegationGrantStatus, DenyReason, PolicyEffect,
-    PolicyRule, PrincipalId, PrincipalKind, PrincipalStatus, SpaceStatus, TenantId, UtcTimestamp,
+    DelegationEvaluation, DelegationGrant, DelegationGrantId, DelegationGrantStatus, DenyReason,
+    PolicyEffect, PolicyRule, PrincipalId, PrincipalKind, PrincipalStatus, SpaceStatus, TenantId,
+    UtcTimestamp,
 };
 use jixia_domain_authz::{
     attenuated_capabilities, direct_effective_capabilities, structural_capabilities,
@@ -341,6 +342,310 @@ proptest! {
         }
         if visibility == jixia_contracts::Visibility::Public || space_member || tenant_admin {
             prop_assert!(capabilities.contains(&cap("space.content.read")));
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_wave2_should_synthesize_high_risk_agent_rule_law(
+        kind_index in 0u8..3,
+        scope_is_space in any::<bool>(),
+        require_approval_for_high_risk in any::<bool>(),
+        risk_index in 0u8..4,
+        otherwise_authorized in any::<bool>(),
+    ) {
+        announce("pbt_wave2_should_synthesize_high_risk_agent_rule_law");
+        let principal_kind = match kind_index {
+            0 => PrincipalKind::Human,
+            1 => PrincipalKind::Agent,
+            _ => PrincipalKind::Service,
+        };
+        let risk_level = match risk_index {
+            0 => jixia_contracts::RiskLevel::Low,
+            1 => jixia_contracts::RiskLevel::Medium,
+            2 => jixia_contracts::RiskLevel::High,
+            _ => jixia_contracts::RiskLevel::Critical,
+        };
+        let synthesized = jixia_domain_authz::should_synthesize_high_risk_agent_rule(
+            principal_kind,
+            scope_is_space,
+            require_approval_for_high_risk,
+            risk_level,
+            otherwise_authorized,
+        );
+        let expected = principal_kind == PrincipalKind::Agent
+            && scope_is_space
+            && require_approval_for_high_risk
+            && matches!(
+                risk_level,
+                jixia_contracts::RiskLevel::High | jixia_contracts::RiskLevel::Critical
+            )
+            && otherwise_authorized;
+        prop_assert_eq!(synthesized, expected);
+        if !otherwise_authorized {
+            prop_assert!(!synthesized, "unauthorized agent must never synthesize approval");
+        }
+        if synthesized {
+            let rule = jixia_domain_authz::synthesized_high_risk_agent_rule(
+                agent(),
+                principal_kind,
+                cap("space.lifecycle.manage"),
+            );
+            prop_assert_eq!(rule.effect, PolicyEffect::RequireApproval);
+            prop_assert_eq!(rule.principal_id, Some(agent()));
+            prop_assert_eq!(rule.principal_kind, Some(PrincipalKind::Agent));
+            prop_assert_eq!(rule.capability_id, cap("space.lifecycle.manage"));
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_wave2_capability_catalog_and_structural_baseline(
+        tenant_admin in any::<bool>(),
+        visibility_index in 0u8..3,
+        space_member in any::<bool>(),
+    ) {
+        announce("pbt_wave2_capability_catalog_and_structural_baseline");
+        let expected_new = [
+            ("tenant.settings.read", jixia_contracts::RiskLevel::Low, "tenant.read"),
+            ("organization.lifecycle.create", jixia_contracts::RiskLevel::Medium, "organization.create"),
+            ("role.assignment.read", jixia_contracts::RiskLevel::Low, "role_assignment.list"),
+            ("space.policy.read", jixia_contracts::RiskLevel::Low, "space_policy.list"),
+            ("space.configuration.read", jixia_contracts::RiskLevel::Low, "space_configuration.read"),
+        ];
+        for (raw, risk, action) in expected_new {
+            let spec = jixia_domain_authz::builtin_capability(raw);
+            prop_assert!(spec.is_some(), "missing builtin capability {raw}");
+            if let Some(spec) = spec {
+                prop_assert_eq!(spec.default_risk, risk);
+                prop_assert_eq!(spec.denied_audit_action, action);
+            }
+        }
+        let self_caps = jixia_domain_authz::self_capability_ids();
+        for raw in [
+            "tenant.settings.read",
+            "organization.lifecycle.create",
+            "permission.definition.read",
+        ] {
+            prop_assert!(self_caps.contains(&cap(raw)), "self capability missing {raw}");
+        }
+        let space_read = jixia_domain_authz::space_read_capability_ids();
+        for raw in [
+            "role.definition.read",
+            "role.permission.read",
+            "space.member.read",
+            "membership.space.read",
+        ] {
+            prop_assert!(space_read.contains(&cap(raw)), "space read capability missing {raw}");
+        }
+        let org_manager = jixia_domain_authz::org_manager_capability_ids();
+        for raw in [
+            "space.policy.read",
+            "space.configuration.read",
+            "role.assignment.read",
+        ] {
+            prop_assert!(org_manager.contains(&cap(raw)), "org manager capability missing {raw}");
+        }
+        let visibility = match visibility_index {
+            0 => jixia_contracts::Visibility::Private,
+            1 => jixia_contracts::Visibility::Organization,
+            _ => jixia_contracts::Visibility::Public,
+        };
+        let space_caps = structural_capabilities(&StructuralContext {
+            scope: StructuralScope::Space { visibility },
+            tenant_admin,
+            organization_role: Some(jixia_contracts::MemberRole::Member),
+            space_member,
+        });
+        if tenant_admin || space_member || visibility == jixia_contracts::Visibility::Public {
+            prop_assert!(space_caps.contains(&cap("role.definition.read")));
+            prop_assert!(space_caps.contains(&cap("role.permission.read")));
+        }
+        let org_member_caps = structural_capabilities(&StructuralContext {
+            scope: StructuralScope::Organization,
+            tenant_admin: false,
+            organization_role: Some(jixia_contracts::MemberRole::Member),
+            space_member: false,
+        });
+        prop_assert!(!org_member_caps.contains(&cap("role.assignment.read")));
+    }
+}
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_wave2_chunked_visible_page_zero_leak(
+        mask in prop::collection::vec(any::<bool>(), 0..80),
+        limit in 1usize..8,
+        extra_chunk in 0usize..24,
+    ) {
+        announce("pbt_wave2_chunked_visible_page_zero_leak");
+        let chunk_size = limit + extra_chunk + 1;
+        let mut collected = Vec::new();
+        let mut cursor: Option<usize> = None;
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            prop_assert!(pages <= mask.len() + 2, "pagination did not terminate");
+            let start = cursor.unwrap_or(0);
+            let mut page = jixia_domain_authz::ChunkedVisiblePage::new(limit);
+            let mut scan = start;
+            while !page.has_more_visible() {
+                let end = (scan + chunk_size).min(mask.len());
+                if end == scan {
+                    break;
+                }
+                let mut stopped = false;
+                for (offset, visible) in mask[scan..end].iter().enumerate() {
+                    if *visible {
+                        let index = scan + offset;
+                        if !page.push(index) {
+                            stopped = true;
+                            break;
+                        }
+                    }
+                }
+                if stopped {
+                    break;
+                }
+                scan = end;
+            }
+            let (items, has_more) = page.into_parts();
+            for index in &items {
+                prop_assert!(mask[*index]);
+            }
+            prop_assert!(items.len() <= limit);
+            prop_assert_eq!(
+                jixia_domain_authz::cursor_anchor(has_more, &items),
+                if has_more { items.last().copied() } else { None }
+            );
+            if has_more {
+                let last = items.last().expect("has_more requires visible anchor");
+                prop_assert!(mask[*last]);
+                cursor = Some(*last + 1);
+                collected.extend(items.iter().copied());
+            } else {
+                collected.extend(items.iter().copied());
+                break;
+            }
+        }
+        let expected: Vec<usize> = mask
+            .iter()
+            .enumerate()
+            .filter_map(|(index, visible)| visible.then_some(index))
+            .collect();
+        prop_assert_eq!(collected, expected);
+    }
+}
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_wave2_pep_three_state_and_delegated_attribution_law(
+        direct_has in any::<bool>(),
+        grant_has in any::<bool>(),
+        delegator_status_index in 0u8..3,
+        grant_status_index in 0u8..3,
+        expired in any::<bool>(),
+        policy_effect_index in 0u8..4,
+    ) {
+        announce("pbt_wave2_pep_three_state_and_delegated_attribution_law");
+        let target = human();
+        let delegator = agent();
+        let target_cap = cap("space.lifecycle.manage");
+        let now = ts("2026-06-01T00:00:00Z");
+        let expires_at = if expired { ts("2026-05-01T00:00:00Z") } else { ts("2026-07-01T00:00:00Z") };
+        let mut delegator_caps = BTreeSet::new();
+        delegator_caps.insert(target_cap.clone());
+        let mut direct = BTreeSet::new();
+        if direct_has {
+            direct.insert(target_cap.clone());
+        }
+        let grant_caps = if grant_has { vec![target_cap.clone()] } else { Vec::new() };
+        let delegation_grant = grant(
+            "31",
+            delegator,
+            target,
+            grant_caps,
+            grant_status(grant_status_index),
+            expires_at,
+        );
+        let effective = attenuated_capabilities(
+            &delegation_grant,
+            &delegator_caps,
+            status(delegator_status_index),
+            now,
+        );
+        let evaluations = vec![DelegationEvaluation {
+            delegator_status: status(delegator_status_index),
+            delegator_capabilities: delegator_caps,
+            grant: delegation_grant,
+        }];
+        let attribution = jixia_domain_authz::first_delegator_providing(
+            &evaluations,
+            &direct,
+            &target_cap,
+            target,
+            now,
+        );
+        let expected_attribution = if direct_has {
+            None
+        } else if effective.contains(&target_cap) {
+            Some(delegator)
+        } else {
+            None
+        };
+        prop_assert_eq!(attribution, expected_attribution);
+
+        let policies: Vec<PolicyRule> = match policy_effect_index {
+            0 => Vec::new(),
+            1 => vec![PolicyRule {
+                effect: PolicyEffect::Allow,
+                principal_id: Some(target),
+                principal_kind: Some(PrincipalKind::Human),
+                capability_id: target_cap.clone(),
+            }],
+            2 => vec![PolicyRule {
+                effect: PolicyEffect::Deny,
+                principal_id: Some(target),
+                principal_kind: Some(PrincipalKind::Human),
+                capability_id: target_cap.clone(),
+            }],
+            _ => vec![PolicyRule {
+                effect: PolicyEffect::RequireApproval,
+                principal_id: Some(target),
+                principal_kind: Some(PrincipalKind::Human),
+                capability_id: target_cap.clone(),
+            }],
+        };
+        let request = AuthorizationRequest {
+            principal_id: target,
+            principal_kind: PrincipalKind::Human,
+            principal_status: PrincipalStatus::Active,
+            space_status: None,
+            capability_id: &target_cap,
+            assigned_capabilities: &direct,
+            policies: &policies,
+            delegations: &evaluations,
+            now,
+        };
+        let decision = evaluate(&request);
+        let expected_decision = match policy_effect_index {
+            2 => Decision::Deny(DenyReason::ExplicitDeny),
+            3 => Decision::RequireApproval,
+            1 => Decision::Allow,
+            _ if effective.contains(&target_cap) || direct_has => Decision::Allow,
+            _ => Decision::Deny(DenyReason::CapabilityNotGranted),
+        };
+        prop_assert_eq!(&decision, &expected_decision);
+        if matches!(&decision, Decision::Allow | Decision::RequireApproval)
+            && expected_attribution.is_some()
+        {
+            prop_assert_eq!(attribution, expected_attribution);
         }
     }
 }

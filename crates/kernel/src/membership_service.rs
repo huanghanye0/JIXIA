@@ -2,26 +2,31 @@ use crate::auth::storage::{
     find_organization, lock_organization_status_for_share, lock_principal_for_share,
 };
 use crate::auth::{decode, encode, AuthService, AuthenticatedSession};
-use crate::guard::{
-    deny_request, DeniedContext, GuardDecision, Wave1Guard, REASON_MEMBERSHIP_TRANSITION_FORBIDDEN,
-    REASON_SPACE_NOT_VISIBLE,
-};
 use crate::idempotency::{persist, replay, IdempotencyRequest, StoredResponse};
 use crate::locks::acquire_business_lock;
 use crate::outbox::{
-    record_allowed_write, AllowedWrite, EVENT_ORGANIZATION_MEMBERSHIP_CREATED,
+    record_allowed_write_attributed, AllowedWrite, EVENT_ORGANIZATION_MEMBERSHIP_CREATED,
     EVENT_ORGANIZATION_MEMBERSHIP_TRANSITIONED, EVENT_ORGANIZATION_MEMBERSHIP_UPDATED,
     EVENT_SPACE_MEMBERSHIP_CREATED, EVENT_SPACE_MEMBERSHIP_TRANSITIONED,
+};
+use crate::pdp::{
+    builtin_capability, enforce_pep, evaluate_pdp, now_from_db, resolve_pep_evaluation,
+    write_governance_deny, GovernanceDenyRequest, PepEvaluationContext, PepRequest,
+    PrincipalSnapshot,
 };
 use crate::space_service::{find_space, lock_space_status_for_share};
 use crate::{DbPools, KernelError};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
-    CursorEntity, EntityType, ErrorCode, EventOperation, KeysetCursor, ListResponse, MemberRole,
-    MembershipId, MembershipStatus, OrganizationId, OrganizationKind, OrganizationMembership,
+    CursorEntity, Decision, EntityType, ErrorCode, EventOperation, KeysetCursor, ListResponse,
+    MemberRole, MembershipId, OrganizationId, OrganizationKind, OrganizationMembership,
     OrganizationMembershipCreateRequest, OrganizationMembershipUpdateRequest, OrganizationStatus,
-    PageLimit, PrincipalId, PrincipalStatus, SpaceId, SpaceMembership,
+    PageLimit, PrincipalId, PrincipalStatus, ResourceScope, SpaceId, SpaceMembership,
     SpaceMembershipCreateRequest, SpaceStatus, StateTransitionRequest, TenantId, UtcTimestamp,
+};
+use jixia_domain_authz::catalog::{
+    MEMBERSHIP_ORGANIZATION_MANAGE, MEMBERSHIP_ORGANIZATION_READ, PRINCIPAL_SELF_MANAGE,
+    SPACE_MEMBER_MANAGE, SPACE_MEMBER_READ,
 };
 use jixia_domain_identity::{
     member_role_as_str, membership_status_as_str, parse_member_role, parse_membership_status,
@@ -67,14 +72,13 @@ fn invalid_transition(detail: &'static str) -> KernelError {
     }
 }
 
-fn self_transition_denied_before_replay(
-    from_status: MembershipStatus,
-    to_status: MembershipStatus,
-    is_self: bool,
-) -> bool {
-    !is_self
-        || !matches!(to_status, MembershipStatus::Active | MembershipStatus::Left)
-        || (to_status == MembershipStatus::Left && from_status == MembershipStatus::Invited)
+const REASON_MEMBERSHIP_TRANSITION_FORBIDDEN: &str = "authz.membership_transition_forbidden";
+
+fn rejection_error<T>(result: Result<T, KernelError>) -> KernelError {
+    match result {
+        Err(error) => error,
+        Ok(_) => KernelError::Crypto,
+    }
 }
 
 async fn deny_membership_transition(
@@ -85,18 +89,25 @@ async fn deny_membership_transition(
     resource_kind: &'static str,
     membership_id: MembershipId,
 ) -> Result<KernelError, KernelError> {
-    deny_request(
+    let tenant_id = tx.tenant_id();
+    tx.rollback().await?;
+    write_governance_deny(
         pools,
-        tx,
-        actor,
-        DeniedContext {
+        GovernanceDenyRequest {
+            tenant_id,
+            actor_principal_id: Some(actor),
             action,
             resource_kind,
             resource_id: Some(membership_id.as_uuid()),
             reason_code: REASON_MEMBERSHIP_TRANSITION_FORBIDDEN,
+            delegated_by_principal_id: None,
         },
     )
-    .await
+    .await?;
+    Ok(KernelError::Request {
+        code: ErrorCode::Forbidden,
+        detail: "forbidden",
+    })
 }
 
 fn principal_id_from_row(
@@ -248,32 +259,27 @@ pub async fn list_organization_memberships(
 ) -> Result<ListResponse<OrganizationMembership>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     let organization = find_organization(tx.executor(), organization_id)
         .await?
         .ok_or_else(|| not_found("organization not found"))?;
-    let decision = Wave1Guard::require_tenant_admin_or_org_active_member(
-        tx.executor(),
-        tenant_id,
-        organization.id,
-        actor,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: MEMBERSHIP_ORGANIZATION_READ,
+            action: "organization_membership.list",
+            resource_kind: "organization",
+            resource_id: Some(organization.id.as_uuid()),
+            scope: ResourceScope::Organization {
+                tenant_id,
+                organization_id: organization.id,
+            },
+        },
     )
     .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "organization_membership.list",
-                resource_kind: "organization",
-                resource_id: Some(organization.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
     let fetch_limit = i64::from(limit.value()) + 1;
     let rows = sqlx::query(
         "SELECT m.id::text AS id_text, m.tenant_id::text AS tenant_text, \
@@ -321,27 +327,23 @@ pub async fn create_organization_membership(
     let organization = find_organization(tx.executor(), organization_id)
         .await?
         .ok_or_else(|| not_found("organization not found"))?;
-    let decision = Wave1Guard::require_tenant_admin_or_org_manager(
-        tx.executor(),
-        tenant_id,
-        organization.id,
-        actor,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: MEMBERSHIP_ORGANIZATION_MANAGE,
+            action: "organization_membership.create",
+            resource_kind: "organization",
+            resource_id: Some(organization.id.as_uuid()),
+            scope: ResourceScope::Organization {
+                tenant_id,
+                organization_id: organization.id,
+            },
+        },
     )
     .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "organization_membership.create",
-                resource_kind: "organization",
-                resource_id: Some(organization.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -416,10 +418,11 @@ pub async fn create_organization_membership(
         find_organization_membership(tx.executor(), tenant_id, organization.id, membership_id)
             .await?
             .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ORGANIZATION_MEMBERSHIP_CREATED,
             entity_type: EntityType::Membership,
@@ -463,27 +466,23 @@ pub async fn update_organization_membership(
     let organization = find_organization(tx.executor(), organization_id)
         .await?
         .ok_or_else(|| not_found("organization not found"))?;
-    let decision = Wave1Guard::require_tenant_admin_or_org_manager(
-        tx.executor(),
-        tenant_id,
-        organization.id,
-        actor,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: MEMBERSHIP_ORGANIZATION_MANAGE,
+            action: "organization_membership.update",
+            resource_kind: "organization_membership",
+            resource_id: Some(membership_id.as_uuid()),
+            scope: ResourceScope::Organization {
+                tenant_id,
+                organization_id: organization.id,
+            },
+        },
     )
     .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "organization_membership.update",
-                resource_kind: "organization_membership",
-                resource_id: Some(membership_id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -549,10 +548,11 @@ pub async fn update_organization_membership(
         find_organization_membership(tx.executor(), tenant_id, organization.id, locked.id)
             .await?
             .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ORGANIZATION_MEMBERSHIP_UPDATED,
             entity_type: EntityType::Membership,
@@ -602,26 +602,79 @@ pub async fn transition_organization_membership(
             .ok_or_else(|| not_found("organization membership not found"))?;
     let to_status = parse_membership_status(&request.to_status)
         .map_err(|_| validation_failed("invalid membership status"))?;
-    let is_admin = Wave1Guard::is_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    let is_org_manager =
-        Wave1Guard::is_org_manager(tx.executor(), tenant_id, organization.id, actor).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let now = now_from_db(tx.executor()).await?;
+    let transition_scope = ResourceScope::Organization {
+        tenant_id,
+        organization_id: organization.id,
+    };
+    let manage_capability = builtin_capability(MEMBERSHIP_ORGANIZATION_MANAGE)?;
+    let manage_eval = evaluate_pdp(
+        tx.executor(),
+        tenant_id,
+        &actor_snapshot,
+        &manage_capability,
+        &transition_scope,
+        now,
+    )
+    .await?;
     let is_self = actor == existing.principal_id;
     let is_personal_owner = organization.organization_kind == OrganizationKind::Personal
         && organization.owner_principal_id == Some(existing.principal_id);
-    if !is_admin
-        && !is_org_manager
-        && self_transition_denied_before_replay(existing.status, to_status, is_self)
-    {
-        return Err(deny_membership_transition(
-            pools,
-            tx,
-            actor,
-            "organization_membership.transition",
-            "organization_membership",
-            existing.id,
-        )
-        .await?);
+    if matches!(&manage_eval.decision, Decision::RequireApproval) {
+        let eval_context = PepEvaluationContext {
+            actor_principal_id: actor,
+            capability_id: &manage_capability,
+            action: "organization_membership.transition",
+            resource_kind: "organization_membership",
+            resource_id: Some(existing.id.as_uuid()),
+            scope: &transition_scope,
+        };
+        return Err(rejection_error(
+            resolve_pep_evaluation(pools, tx, &eval_context, manage_eval).await,
+        ));
     }
+    let is_manager = matches!(&manage_eval.decision, Decision::Allow);
+    let delegated_by_principal_id = if is_manager {
+        manage_eval.delegated_by_principal_id
+    } else {
+        if !is_self {
+            return Err(deny_membership_transition(
+                pools,
+                tx,
+                actor,
+                "organization_membership.transition",
+                "organization_membership",
+                existing.id,
+            )
+            .await?);
+        }
+        let self_capability = builtin_capability(PRINCIPAL_SELF_MANAGE)?;
+        let self_eval = evaluate_pdp(
+            tx.executor(),
+            tenant_id,
+            &actor_snapshot,
+            &self_capability,
+            &transition_scope,
+            now,
+        )
+        .await?;
+        let self_allowed = matches!(&self_eval.decision, Decision::Allow);
+        if !self_allowed {
+            let eval_context = PepEvaluationContext {
+                actor_principal_id: actor,
+                capability_id: &self_capability,
+                action: "organization_membership.transition",
+                resource_kind: "organization_membership",
+                resource_id: Some(existing.id.as_uuid()),
+                scope: &transition_scope,
+            };
+            return Err(rejection_error(
+                resolve_pep_evaluation(pools, tx, &eval_context, self_eval).await,
+            ));
+        }
+        self_eval.delegated_by_principal_id
+    };
     let scope = IdempotencyScope::Tenant(tenant_id);
     match replay(
         tx.executor(),
@@ -639,8 +692,7 @@ pub async fn transition_organization_membership(
         }
         Ok(None) => {}
         Err(error) => {
-            if !is_admin
-                && !is_org_manager
+            if !is_manager
                 && matches!(
                     &error,
                     KernelError::Request { code, .. } if *code == ErrorCode::IdempotencyKeyConflict
@@ -651,7 +703,7 @@ pub async fn transition_organization_membership(
                     to_status,
                     false,
                     false,
-                    true,
+                    is_self,
                     is_personal_owner,
                 );
                 if matches!(actor_check, Err(MembershipTransitionError::Forbidden)) {
@@ -688,8 +740,8 @@ pub async fn transition_organization_membership(
     match validate_membership_transition_actor(
         locked.status,
         to_status,
-        is_admin,
-        is_org_manager,
+        is_manager,
+        false,
         is_self,
         is_personal_owner,
     ) {
@@ -730,10 +782,11 @@ pub async fn transition_organization_membership(
         find_organization_membership(tx.executor(), tenant_id, organization.id, locked.id)
             .await?
             .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ORGANIZATION_MEMBERSHIP_TRANSITIONED,
             entity_type: EntityType::Membership,
@@ -770,7 +823,6 @@ pub async fn list_space_memberships(
 ) -> Result<ListResponse<SpaceMembership>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     let space = find_space(tx.executor(), tenant_id, space_id)
         .await?
@@ -778,21 +830,24 @@ pub async fn list_space_memberships(
     if space.status == SpaceStatus::Deleted {
         return Err(not_found("space not found"));
     }
-    let allowed = Wave1Guard::can_read_space(tx.executor(), tenant_id, actor, &space).await?;
-    if !allowed {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space_membership.list",
-                resource_kind: "space",
-                resource_id: Some(space.id.as_uuid()),
-                reason_code: REASON_SPACE_NOT_VISIBLE,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_MEMBER_READ,
+            action: "space_membership.list",
+            resource_kind: "space",
+            resource_id: Some(space.id.as_uuid()),
+            scope: ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let fetch_limit = i64::from(limit.value()) + 1;
     let rows = sqlx::query(
         "SELECT m.id::text AS id_text, m.tenant_id::text AS tenant_text, \
@@ -844,27 +899,24 @@ pub async fn create_space_membership(
     if space.status == SpaceStatus::Deleted {
         return Err(not_found("space not found"));
     }
-    let decision = Wave1Guard::require_tenant_admin_or_org_manager(
-        tx.executor(),
-        tenant_id,
-        space.organization_id,
-        actor,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_MEMBER_MANAGE,
+            action: "space_membership.create",
+            resource_kind: "space",
+            resource_id: Some(space.id.as_uuid()),
+            scope: ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
+            },
+        },
     )
     .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space_membership.create",
-                resource_kind: "space",
-                resource_id: Some(space.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -945,10 +997,11 @@ pub async fn create_space_membership(
     let membership = find_space_membership(tx.executor(), tenant_id, space.id, membership_id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_SPACE_MEMBERSHIP_CREATED,
             entity_type: EntityType::Membership,
@@ -1000,24 +1053,78 @@ pub async fn transition_space_membership(
         .ok_or_else(|| not_found("space membership not found"))?;
     let to_status = parse_membership_status(&request.to_status)
         .map_err(|_| validation_failed("invalid membership status"))?;
-    let is_admin = Wave1Guard::is_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    let is_org_manager =
-        Wave1Guard::is_org_manager(tx.executor(), tenant_id, space.organization_id, actor).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let now = now_from_db(tx.executor()).await?;
+    let transition_scope = ResourceScope::Space {
+        tenant_id,
+        organization_id: space.organization_id,
+        space_id: space.id,
+    };
+    let manage_capability = builtin_capability(SPACE_MEMBER_MANAGE)?;
+    let manage_eval = evaluate_pdp(
+        tx.executor(),
+        tenant_id,
+        &actor_snapshot,
+        &manage_capability,
+        &transition_scope,
+        now,
+    )
+    .await?;
     let is_self = actor == existing.principal_id;
-    if !is_admin
-        && !is_org_manager
-        && self_transition_denied_before_replay(existing.status, to_status, is_self)
-    {
-        return Err(deny_membership_transition(
-            pools,
-            tx,
-            actor,
-            "space_membership.transition",
-            "space_membership",
-            existing.id,
-        )
-        .await?);
+    if matches!(&manage_eval.decision, Decision::RequireApproval) {
+        let eval_context = PepEvaluationContext {
+            actor_principal_id: actor,
+            capability_id: &manage_capability,
+            action: "space_membership.transition",
+            resource_kind: "space_membership",
+            resource_id: Some(existing.id.as_uuid()),
+            scope: &transition_scope,
+        };
+        return Err(rejection_error(
+            resolve_pep_evaluation(pools, tx, &eval_context, manage_eval).await,
+        ));
     }
+    let is_manager = matches!(&manage_eval.decision, Decision::Allow);
+    let delegated_by_principal_id = if is_manager {
+        manage_eval.delegated_by_principal_id
+    } else {
+        if !is_self {
+            return Err(deny_membership_transition(
+                pools,
+                tx,
+                actor,
+                "space_membership.transition",
+                "space_membership",
+                existing.id,
+            )
+            .await?);
+        }
+        let self_capability = builtin_capability(PRINCIPAL_SELF_MANAGE)?;
+        let self_eval = evaluate_pdp(
+            tx.executor(),
+            tenant_id,
+            &actor_snapshot,
+            &self_capability,
+            &transition_scope,
+            now,
+        )
+        .await?;
+        let self_allowed = matches!(&self_eval.decision, Decision::Allow);
+        if !self_allowed {
+            let eval_context = PepEvaluationContext {
+                actor_principal_id: actor,
+                capability_id: &self_capability,
+                action: "space_membership.transition",
+                resource_kind: "space_membership",
+                resource_id: Some(existing.id.as_uuid()),
+                scope: &transition_scope,
+            };
+            return Err(rejection_error(
+                resolve_pep_evaluation(pools, tx, &eval_context, self_eval).await,
+            ));
+        }
+        self_eval.delegated_by_principal_id
+    };
     let scope = IdempotencyScope::Tenant(tenant_id);
     match replay(
         tx.executor(),
@@ -1035,8 +1142,7 @@ pub async fn transition_space_membership(
         }
         Ok(None) => {}
         Err(error) => {
-            if !is_admin
-                && !is_org_manager
+            if !is_manager
                 && matches!(
                     &error,
                     KernelError::Request { code, .. } if *code == ErrorCode::IdempotencyKeyConflict
@@ -1047,7 +1153,7 @@ pub async fn transition_space_membership(
                     to_status,
                     false,
                     false,
-                    true,
+                    is_self,
                     false,
                 );
                 if matches!(actor_check, Err(MembershipTransitionError::Forbidden)) {
@@ -1086,8 +1192,8 @@ pub async fn transition_space_membership(
     match validate_membership_transition_actor(
         locked.status,
         to_status,
-        is_admin,
-        is_org_manager,
+        is_manager,
+        false,
         is_self,
         false,
     ) {
@@ -1127,10 +1233,11 @@ pub async fn transition_space_membership(
     let updated = find_space_membership(tx.executor(), tenant_id, space.id, locked.id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_SPACE_MEMBERSHIP_TRANSITIONED,
             entity_type: EntityType::Membership,

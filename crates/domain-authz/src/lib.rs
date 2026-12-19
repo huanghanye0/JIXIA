@@ -16,10 +16,10 @@ pub use catalog::{
 };
 pub use error::AuthzError;
 pub use pdp::{
-    attenuated_capabilities, direct_effective_capabilities, evaluate_pdp_request,
+    attenuated_capabilities, cursor_anchor, direct_effective_capabilities, evaluate_pdp_request,
     evaluate_structural_and_explicit, first_delegator_providing, multi_hop_capabilities,
     raw_decision, should_synthesize_high_risk_agent_rule, synthesized_high_risk_agent_rule,
-    validate_delegation_grant_shape, validate_new_delegation,
+    validate_delegation_grant_shape, validate_new_delegation, ChunkedVisiblePage,
 };
 pub use structural::{
     is_tenant_admin_capability_scope, org_manager_capability_ids, self_capability_ids,

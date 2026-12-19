@@ -10,7 +10,6 @@ pub mod authz_service;
 pub mod bootstrap;
 pub mod delegation_service;
 pub mod error;
-pub mod guard;
 pub mod idempotency;
 pub mod identity_service;
 pub(crate) mod locks;
@@ -29,8 +28,7 @@ pub use auth::{AuthService, AuthenticatedSession};
 pub use bootstrap::get_system_tenant;
 
 pub use audit::{
-    DeniedActionAudit, GovernanceDenyAudit, PgDeniedAuditSink, PgGovernanceAuditSink,
-    RequireApprovalAudit,
+    GovernanceDenyAudit, PgDeniedAuditSink, PgGovernanceAuditSink, RequireApprovalAudit,
 };
 pub use error::KernelError;
 pub use migrations::run_migrations;

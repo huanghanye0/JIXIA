@@ -1,25 +1,15 @@
 use crate::auth::AuthenticatedSession;
-use crate::pdp::{
-    builtin_capability, evaluate_pdp, now_from_db, scope_audit_target, write_governance_deny,
-    write_require_approval, GovernanceDenyRequest, NewApprovalAudit, PrincipalSnapshot,
-};
+use crate::pdp::{enforce_pep, PepRequest, PrincipalSnapshot};
 use crate::records::principal_id_from_parts;
 use crate::{DbPools, KernelError};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
-    AuditLog, AuditLogId, CursorEntity, Decision, ErrorCode, EventId, KeysetCursor, ListResponse,
-    PageLimit, ReasonCode, ResourceKind, ResourceScope, TenantId, UtcTimestamp, UuidString,
+    AuditLog, AuditLogId, CursorEntity, EventId, KeysetCursor, ListResponse, PageLimit, ReasonCode,
+    ResourceKind, ResourceScope, TenantId, UtcTimestamp, UuidString,
 };
 use jixia_domain_audit::{parse_audit_decision, project_resource_id};
 use jixia_domain_authz::catalog::AUDIT_LOG_READ;
 use sqlx::Row;
-
-fn forbidden(detail: &'static str) -> KernelError {
-    KernelError::Request {
-        code: ErrorCode::Forbidden,
-        detail,
-    }
-}
 
 fn decode_optional_principal(
     text: Option<String>,
@@ -40,62 +30,21 @@ pub async fn list_audit_logs(
 ) -> Result<ListResponse<AuditLog>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
-    let mut tx = pools.begin_tenant_tx(context).await?;
+    let tx = pools.begin_tenant_tx(context).await?;
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
-    let now = now_from_db(tx.executor()).await?;
-    let read_capability = builtin_capability(AUDIT_LOG_READ)?;
-    let tenant_scope = ResourceScope::Tenant { tenant_id };
-    let evaluation = evaluate_pdp(
-        tx.executor(),
-        tenant_id,
-        &actor_snapshot,
-        &read_capability,
-        &tenant_scope,
-        now,
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: AUDIT_LOG_READ,
+            action: "audit_log.list",
+            resource_kind: "tenant",
+            resource_id: Some(tenant_id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
     )
     .await?;
-    match evaluation.decision {
-        Decision::Allow => {}
-        Decision::Deny(_) => {
-            tx.rollback().await?;
-            let (scope_kind, scope_id) = scope_audit_target(&tenant_scope);
-            write_governance_deny(
-                pools,
-                GovernanceDenyRequest {
-                    tenant_id,
-                    actor_principal_id: Some(actor),
-                    action: "audit_log.list",
-                    resource_kind: scope_kind,
-                    resource_id: scope_id,
-                    reason_code: evaluation.reason_code,
-                    delegated_by_principal_id: evaluation.delegated_by_principal_id,
-                },
-            )
-            .await?;
-            return Err(forbidden("forbidden"));
-        }
-        Decision::RequireApproval => {
-            tx.rollback().await?;
-            let approval_request_id = write_require_approval(
-                pools,
-                tenant_id,
-                NewApprovalAudit {
-                    action: "audit_log.list",
-                    resource_kind: "tenant",
-                    resource_id: Some(tenant_id.as_uuid()),
-                    capability_id: AUDIT_LOG_READ,
-                    requester_principal_id: actor,
-                    delegated_by_principal_id: evaluation.delegated_by_principal_id,
-                    space_id: None,
-                },
-            )
-            .await?;
-            return Err(KernelError::ApprovalRequired {
-                approval_request_id,
-            });
-        }
-    }
     let fetch_limit = i64::from(limit.value()) + 1;
     let rows = sqlx::query(
         "SELECT a.id::text AS id_text, a.tenant_id::text AS tenant_text, a.occurred_at, \

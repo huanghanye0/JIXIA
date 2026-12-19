@@ -3,10 +3,7 @@ use crate::auth::{decode, encode, AuthService, AuthenticatedSession};
 use crate::idempotency::{persist, replay, IdempotencyRequest, StoredResponse};
 use crate::locks::acquire_resource_lock;
 use crate::outbox::{record_allowed_write_attributed, AllowedWrite, EVENT_RESOURCE_CREATED};
-use crate::pdp::{
-    builtin_capability, evaluate_pdp, now_from_db, write_governance_deny, write_require_approval,
-    GovernanceDenyRequest, NewApprovalAudit, PrincipalSnapshot,
-};
+use crate::pdp::{enforce_pep, now_from_db, BatchPdpEvaluator, PepRequest, PrincipalSnapshot};
 use crate::records::{parse_space_status_kernel, resource_from_row};
 use crate::{DbPools, KernelError};
 use jixia_contracts::{
@@ -16,6 +13,7 @@ use jixia_contracts::{
     TenantId,
 };
 use jixia_domain_authz::catalog::{RESOURCE_REGISTRY_MANAGE, RESOURCE_REGISTRY_READ};
+use jixia_domain_authz::ChunkedVisiblePage;
 use jixia_domain_identity::{parse_organization_status, IdempotencyMethod, IdempotencyScope};
 use jixia_domain_resources::{
     scope_kind_as_str, validate_display_name, validate_resource_scope_fields,
@@ -40,13 +38,6 @@ fn not_found(detail: &'static str) -> KernelError {
 fn conflict(detail: &'static str) -> KernelError {
     KernelError::Request {
         code: ErrorCode::Conflict,
-        detail,
-    }
-}
-
-fn forbidden(detail: &'static str) -> KernelError {
-    KernelError::Request {
-        code: ErrorCode::Forbidden,
         detail,
     }
 }
@@ -212,12 +203,18 @@ pub async fn list_resources(
     let mut tx = pools.begin_tenant_tx(context).await?;
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let now = now_from_db(tx.executor()).await?;
-    let read_capability = builtin_capability(RESOURCE_REGISTRY_READ)?;
+    let mut evaluator = BatchPdpEvaluator::new(
+        tx.executor(),
+        tenant_id,
+        &actor_snapshot,
+        RESOURCE_REGISTRY_READ,
+        now,
+    )
+    .await?;
     let limit_usize = limit.value() as usize;
     let chunk = i64::from(limit.value()) + 20;
     let mut last_id = cursor.map(|value| value.id());
-    let mut visible: Vec<Resource> = Vec::new();
-    let mut has_more_visible = false;
+    let mut page = ChunkedVisiblePage::new(limit_usize);
     loop {
         let rows = sqlx::query(
             "SELECT r.id::text AS id_text, r.tenant_id::text AS tenant_text, r.resource_kind, \
@@ -241,34 +238,34 @@ pub async fn list_resources(
             break;
         }
         let fetched = rows.len();
+        let mut resources = Vec::with_capacity(fetched);
+        let mut space_ids = Vec::new();
         for row in &rows {
             let resource = resource_from_row(row)?;
             last_id = Some(resource.id.as_uuid());
-            let scope = resource_scope_of(&resource)?;
-            let evaluation = evaluate_pdp(
-                tx.executor(),
-                tenant_id,
-                &actor_snapshot,
-                &read_capability,
-                &scope,
-                now,
-            )
+            if let Some(space_id) = resource.space_id {
+                space_ids.push(space_id);
+            }
+            resources.push(resource);
+        }
+        evaluator
+            .load_chunk(tx.executor(), &space_ids, None)
             .await?;
-            if matches!(evaluation.decision, Decision::Allow) {
-                if visible.len() == limit_usize {
-                    has_more_visible = true;
-                    break;
-                }
-                visible.push(resource);
+        for resource in resources {
+            let scope = resource_scope_of(&resource)?;
+            let evaluation = evaluator.evaluate_scope(&scope)?;
+            if matches!(evaluation.decision, Decision::Allow) && !page.push(resource) {
+                break;
             }
         }
-        if has_more_visible {
+        if page.has_more_visible() {
             break;
         }
         if fetched < usize::try_from(chunk).unwrap_or(usize::MAX) {
             break;
         }
     }
+    let (visible, has_more_visible) = page.into_parts();
     let next_cursor = if has_more_visible {
         let last = visible.last().ok_or(KernelError::Crypto)?;
         Some(KeysetCursor::new(CursorEntity::Resource, last.id.as_uuid())?.encode())
@@ -308,57 +305,19 @@ pub async fn create_resource(
     let mut tx = pools.begin_tenant_tx(context).await?;
     let scope = resolve_create_scope(tx.executor(), tenant_id, &request).await?;
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
-    let now = now_from_db(tx.executor()).await?;
-    let manage_capability = builtin_capability(RESOURCE_REGISTRY_MANAGE)?;
-    let evaluation = evaluate_pdp(
-        tx.executor(),
-        tenant_id,
-        &actor_snapshot,
-        &manage_capability,
-        &scope,
-        now,
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: RESOURCE_REGISTRY_MANAGE,
+            action: "resource.create",
+            resource_kind: "resource",
+            resource_id: None,
+            scope,
+        },
     )
     .await?;
-    match evaluation.decision {
-        Decision::Allow => {}
-        Decision::Deny(_) => {
-            tx.rollback().await?;
-            write_governance_deny(
-                pools,
-                GovernanceDenyRequest {
-                    tenant_id,
-                    actor_principal_id: Some(actor),
-                    action: "resource.create",
-                    resource_kind: "resource",
-                    resource_id: None,
-                    reason_code: evaluation.reason_code,
-                    delegated_by_principal_id: evaluation.delegated_by_principal_id,
-                },
-            )
-            .await?;
-            return Err(forbidden("forbidden"));
-        }
-        Decision::RequireApproval => {
-            tx.rollback().await?;
-            let approval_request_id = write_require_approval(
-                pools,
-                tenant_id,
-                NewApprovalAudit {
-                    action: "resource.create",
-                    resource_kind: "resource",
-                    resource_id: None,
-                    capability_id: RESOURCE_REGISTRY_MANAGE,
-                    requester_principal_id: actor,
-                    delegated_by_principal_id: evaluation.delegated_by_principal_id,
-                    space_id: scope.space_id(),
-                },
-            )
-            .await?;
-            return Err(KernelError::ApprovalRequired {
-                approval_request_id,
-            });
-        }
-    }
     let scope_key = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -426,7 +385,7 @@ pub async fn create_resource(
         tx.executor(),
         tenant_id,
         actor,
-        evaluation.delegated_by_principal_id,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_RESOURCE_CREATED,
             entity_type: EntityType::Resource,
@@ -461,7 +420,6 @@ pub async fn get_resource(
 ) -> Result<Resource, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     let resource = find_resource(tx.executor(), tenant_id, resource_id)
         .await?
@@ -485,57 +443,19 @@ pub async fn get_resource(
     }
     let scope = resource_scope_of(&resource)?;
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
-    let now = now_from_db(tx.executor()).await?;
-    let read_capability = builtin_capability(RESOURCE_REGISTRY_READ)?;
-    let evaluation = evaluate_pdp(
-        tx.executor(),
-        tenant_id,
-        &actor_snapshot,
-        &read_capability,
-        &scope,
-        now,
+    let (tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: RESOURCE_REGISTRY_READ,
+            action: "resource.read",
+            resource_kind: "resource",
+            resource_id: Some(resource.id.as_uuid()),
+            scope,
+        },
     )
     .await?;
-    match evaluation.decision {
-        Decision::Allow => {}
-        Decision::Deny(_) => {
-            tx.rollback().await?;
-            write_governance_deny(
-                pools,
-                GovernanceDenyRequest {
-                    tenant_id,
-                    actor_principal_id: Some(actor),
-                    action: "resource.read",
-                    resource_kind: "resource",
-                    resource_id: Some(resource.id.as_uuid()),
-                    reason_code: evaluation.reason_code,
-                    delegated_by_principal_id: evaluation.delegated_by_principal_id,
-                },
-            )
-            .await?;
-            return Err(forbidden("forbidden"));
-        }
-        Decision::RequireApproval => {
-            tx.rollback().await?;
-            let approval_request_id = write_require_approval(
-                pools,
-                tenant_id,
-                NewApprovalAudit {
-                    action: "resource.read",
-                    resource_kind: "resource",
-                    resource_id: Some(resource.id.as_uuid()),
-                    capability_id: RESOURCE_REGISTRY_READ,
-                    requester_principal_id: actor,
-                    delegated_by_principal_id: evaluation.delegated_by_principal_id,
-                    space_id: scope.space_id(),
-                },
-            )
-            .await?;
-            return Err(KernelError::ApprovalRequired {
-                approval_request_id,
-            });
-        }
-    }
     tx.commit().await?;
     Ok(resource)
 }
@@ -547,7 +467,6 @@ pub async fn resolve_resource(
 ) -> Result<Resource, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     if request.scope.tenant_id() != tenant_id {
         tx.rollback().await?;
@@ -587,57 +506,19 @@ pub async fn resolve_resource(
     };
     let resource = resource_from_row(&row)?;
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
-    let now = now_from_db(tx.executor()).await?;
-    let read_capability = builtin_capability(RESOURCE_REGISTRY_READ)?;
-    let evaluation = evaluate_pdp(
-        tx.executor(),
-        tenant_id,
-        &actor_snapshot,
-        &read_capability,
-        &request.scope,
-        now,
+    let (tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: RESOURCE_REGISTRY_READ,
+            action: "resource.resolve",
+            resource_kind: "resource",
+            resource_id: Some(resource.id.as_uuid()),
+            scope: request.scope,
+        },
     )
     .await?;
-    match evaluation.decision {
-        Decision::Allow => {}
-        Decision::Deny(_) => {
-            tx.rollback().await?;
-            write_governance_deny(
-                pools,
-                GovernanceDenyRequest {
-                    tenant_id,
-                    actor_principal_id: Some(actor),
-                    action: "resource.resolve",
-                    resource_kind: "resource",
-                    resource_id: Some(resource.id.as_uuid()),
-                    reason_code: evaluation.reason_code,
-                    delegated_by_principal_id: evaluation.delegated_by_principal_id,
-                },
-            )
-            .await?;
-            return Err(forbidden("forbidden"));
-        }
-        Decision::RequireApproval => {
-            tx.rollback().await?;
-            let approval_request_id = write_require_approval(
-                pools,
-                tenant_id,
-                NewApprovalAudit {
-                    action: "resource.resolve",
-                    resource_kind: "resource",
-                    resource_id: Some(resource.id.as_uuid()),
-                    capability_id: RESOURCE_REGISTRY_READ,
-                    requester_principal_id: actor,
-                    delegated_by_principal_id: evaluation.delegated_by_principal_id,
-                    space_id: request.scope.space_id(),
-                },
-            )
-            .await?;
-            return Err(KernelError::ApprovalRequired {
-                approval_request_id,
-            });
-        }
-    }
     tx.commit().await?;
     Ok(resource)
 }

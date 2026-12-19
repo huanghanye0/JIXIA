@@ -5,10 +5,11 @@ pub mod token;
 use crate::idempotency::{
     canonical_request_digest, persist, replay, IdempotencyRequest, StoredResponse,
 };
+use crate::pdp::{enforce_pep, PepRequest, PrincipalSnapshot};
 use crate::{lookup_tenant_by_slug, DbPools, KernelError};
 use jixia_contracts::{
     AuthSessionResponse, ErrorCode, LoginRequest, OrganizationId, Principal, PrincipalId,
-    RegisterRequest, TenantStatus, UuidString,
+    RegisterRequest, ResourceScope, TenantStatus, UuidString,
 };
 use jixia_domain_identity::{
     normalize_email, parse_principal_kind, validate_name, validate_password, IdempotencyKey,
@@ -285,7 +286,21 @@ impl AuthService {
             }
         });
         let tenant_id = session.context.tenant_id();
-        let mut tx = pools.begin_tenant_tx(session.context).await?;
+        let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+        let tx = pools.begin_tenant_tx(session.context).await?;
+        let (mut tx, _authz) = enforce_pep(
+            pools,
+            tx,
+            PepRequest {
+                actor: &actor_snapshot,
+                capability_raw: jixia_domain_authz::catalog::PRINCIPAL_SELF_MANAGE,
+                action: "auth.logout",
+                resource_kind: "tenant",
+                resource_id: Some(tenant_id.as_uuid()),
+                scope: ResourceScope::Tenant { tenant_id },
+            },
+        )
+        .await?;
         let scope = IdempotencyScope::Tenant(tenant_id);
         if replay(
             tx.executor(),

@@ -7,16 +7,17 @@ use crate::outbox::{
     EVENT_DELEGATION_GRANT_REVOKED,
 };
 use crate::pdp::{
-    is_tenant_delegation_manager, now_from_db, write_governance_deny, GovernanceDenyRequest,
-    PrincipalSnapshot, ScopeManagerDecision,
+    builtin_capability, evaluate_pdp, evaluate_tenant_capability, now_from_db,
+    resolve_pep_evaluation, PdpAuthorization, PdpEvaluation, PepEvaluationContext,
+    PrincipalSnapshot,
 };
 use crate::records::{delegation_grant_from_row, delegation_grant_from_row_with_kinds};
 use crate::{DbPools, KernelError};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
-    ContractError, CursorEntity, DelegationGrant, DelegationGrantCreateRequest, DelegationGrantId,
-    DelegationGrantStatus, EntityType, ErrorCode, EventOperation, KeysetCursor, ListResponse,
-    PageLimit, PrincipalId, PrincipalStatus, TenantId,
+    ContractError, CursorEntity, Decision, DelegationGrant, DelegationGrantCreateRequest,
+    DelegationGrantId, DelegationGrantStatus, EntityType, ErrorCode, EventOperation, KeysetCursor,
+    ListResponse, PageLimit, PrincipalId, PrincipalStatus, ResourceScope, TenantId,
 };
 use jixia_domain_authz::validate_new_delegation;
 use jixia_domain_identity::{IdempotencyMethod, IdempotencyScope};
@@ -35,13 +36,6 @@ fn not_found(detail: &'static str) -> KernelError {
 fn conflict(detail: &'static str) -> KernelError {
     KernelError::Request {
         code: ErrorCode::Conflict,
-        detail,
-    }
-}
-
-fn forbidden(detail: &'static str) -> KernelError {
-    KernelError::Request {
-        code: ErrorCode::Forbidden,
         detail,
     }
 }
@@ -74,6 +68,42 @@ fn map_delegation_error(error: ContractError) -> KernelError {
         }
         other => KernelError::Contract(other),
     }
+}
+
+fn rejection_error<T>(result: Result<T, KernelError>) -> KernelError {
+    match result {
+        Err(error) => error,
+        Ok(_) => KernelError::Crypto,
+    }
+}
+
+struct TenantEvaluationRequest {
+    capability_raw: &'static str,
+    action: &'static str,
+    resource_kind: &'static str,
+    resource_id: Option<uuid::Uuid>,
+}
+
+async fn resolve_tenant_evaluation<'pool>(
+    pools: &'pool DbPools,
+    tx: crate::PgTenantTx<'pool>,
+    actor: PrincipalId,
+    request: TenantEvaluationRequest,
+    evaluation: PdpEvaluation,
+) -> Result<(crate::PgTenantTx<'pool>, PdpAuthorization), KernelError> {
+    let capability = builtin_capability(request.capability_raw)?;
+    let scope = ResourceScope::Tenant {
+        tenant_id: tx.tenant_id(),
+    };
+    let context = PepEvaluationContext {
+        actor_principal_id: actor,
+        capability_id: &capability,
+        action: request.action,
+        resource_kind: request.resource_kind,
+        resource_id: request.resource_id,
+        scope: &scope,
+    };
+    resolve_pep_evaluation(pools, tx, &context, evaluation).await
 }
 
 async fn fetch_delegation_grant(
@@ -157,9 +187,62 @@ pub async fn list_delegation_grants(
     let mut tx = pools.begin_tenant_tx(context).await?;
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let now = now_from_db(tx.executor()).await?;
-    let manager =
-        is_tenant_delegation_manager(tx.executor(), tenant_id, &actor_snapshot, now).await?;
-    let sees_all = manager.allowed;
+    let mut tx = tx;
+    let read_eval = evaluate_tenant_capability(
+        tx.executor(),
+        tenant_id,
+        &actor_snapshot,
+        jixia_domain_authz::catalog::DELEGATION_GRANT_READ,
+        now,
+    )
+    .await?;
+    let read_requires_approval = matches!(&read_eval.decision, Decision::RequireApproval);
+    let mut sees_all = matches!(&read_eval.decision, Decision::Allow);
+    if read_requires_approval {
+        return Err(rejection_error(
+            resolve_tenant_evaluation(
+                pools,
+                tx,
+                actor,
+                TenantEvaluationRequest {
+                    capability_raw: jixia_domain_authz::catalog::DELEGATION_GRANT_READ,
+                    action: "delegation_grant.read",
+                    resource_kind: "delegation_grant",
+                    resource_id: None,
+                },
+                read_eval,
+            )
+            .await,
+        ));
+    }
+    if !sees_all {
+        let manage_eval = evaluate_tenant_capability(
+            tx.executor(),
+            tenant_id,
+            &actor_snapshot,
+            jixia_domain_authz::catalog::DELEGATION_GRANT_MANAGE,
+            now,
+        )
+        .await?;
+        if matches!(&manage_eval.decision, Decision::RequireApproval) {
+            return Err(rejection_error(
+                resolve_tenant_evaluation(
+                    pools,
+                    tx,
+                    actor,
+                    TenantEvaluationRequest {
+                        capability_raw: jixia_domain_authz::catalog::DELEGATION_GRANT_MANAGE,
+                        action: "delegation_grant.read",
+                        resource_kind: "delegation_grant",
+                        resource_id: None,
+                    },
+                    manage_eval,
+                )
+                .await,
+            ));
+        }
+        sees_all = matches!(&manage_eval.decision, Decision::Allow);
+    }
     let fetch_limit = i64::from(limit.value()) + 1;
     let rows = sqlx::query(
         "SELECT g.id::text AS id_text, g.tenant_id::text AS tenant_text, \
@@ -248,32 +331,42 @@ pub async fn create_delegation_grant(
         return Err(map_delegation_error(error));
     }
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let mut tx = tx;
     let authorized = if request.delegator_principal_id == actor {
-        ScopeManagerDecision {
-            allowed: true,
-            reason_code: "authz.allow",
+        PdpAuthorization {
             delegated_by_principal_id: None,
         }
     } else {
-        is_tenant_delegation_manager(tx.executor(), tenant_id, &actor_snapshot, now).await?
-    };
-    if !authorized.allowed {
-        tx.rollback().await?;
-        write_governance_deny(
-            pools,
-            GovernanceDenyRequest {
-                tenant_id,
-                actor_principal_id: Some(actor),
-                action: "delegation_grant.create",
-                resource_kind: "delegation_grant",
-                resource_id: None,
-                reason_code: authorized.reason_code,
-                delegated_by_principal_id: authorized.delegated_by_principal_id,
-            },
+        let capability = builtin_capability(jixia_domain_authz::catalog::DELEGATION_GRANT_MANAGE)?;
+        let scope = ResourceScope::Tenant { tenant_id };
+        let evaluation = evaluate_pdp(
+            tx.executor(),
+            tenant_id,
+            &actor_snapshot,
+            &capability,
+            &scope,
+            now,
         )
         .await?;
-        return Err(forbidden("forbidden"));
-    }
+        let context = PepEvaluationContext {
+            actor_principal_id: actor,
+            capability_id: &capability,
+            action: "delegation_grant.create",
+            resource_kind: "delegation_grant",
+            resource_id: None,
+            scope: &scope,
+        };
+        if matches!(&evaluation.decision, Decision::Allow) {
+            let (returned_tx, granted) =
+                resolve_pep_evaluation(pools, tx, &context, evaluation).await?;
+            tx = returned_tx;
+            granted
+        } else {
+            return Err(rejection_error(
+                resolve_pep_evaluation(pools, tx, &context, evaluation).await,
+            ));
+        }
+    };
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -371,31 +464,64 @@ pub async fn get_delegation_grant(
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let now = now_from_db(tx.executor()).await?;
     let is_party = actor == grant.delegator_principal_id || actor == grant.delegate_principal_id;
-    let allowed = if is_party {
-        ScopeManagerDecision {
-            allowed: true,
-            reason_code: "authz.allow",
-            delegated_by_principal_id: None,
-        }
-    } else {
-        is_tenant_delegation_manager(tx.executor(), tenant_id, &actor_snapshot, now).await?
-    };
-    if !allowed.allowed {
-        tx.rollback().await?;
-        write_governance_deny(
-            pools,
-            GovernanceDenyRequest {
-                tenant_id,
-                actor_principal_id: Some(actor),
-                action: "delegation_grant.read",
-                resource_kind: "delegation_grant",
-                resource_id: Some(grant.id.as_uuid()),
-                reason_code: allowed.reason_code,
-                delegated_by_principal_id: allowed.delegated_by_principal_id,
-            },
+    let mut tx = tx;
+    if !is_party {
+        let read_eval = evaluate_tenant_capability(
+            tx.executor(),
+            tenant_id,
+            &actor_snapshot,
+            jixia_domain_authz::catalog::DELEGATION_GRANT_READ,
+            now,
         )
         .await?;
-        return Err(forbidden("forbidden"));
+        let read_requires_approval = matches!(&read_eval.decision, Decision::RequireApproval);
+        let read_allowed = matches!(&read_eval.decision, Decision::Allow);
+        if read_requires_approval {
+            return Err(rejection_error(
+                resolve_tenant_evaluation(
+                    pools,
+                    tx,
+                    actor,
+                    TenantEvaluationRequest {
+                        capability_raw: jixia_domain_authz::catalog::DELEGATION_GRANT_READ,
+                        action: "delegation_grant.read",
+                        resource_kind: "delegation_grant",
+                        resource_id: Some(grant.id.as_uuid()),
+                    },
+                    read_eval,
+                )
+                .await,
+            ));
+        }
+        if !read_allowed {
+            let manage_eval = evaluate_tenant_capability(
+                tx.executor(),
+                tenant_id,
+                &actor_snapshot,
+                jixia_domain_authz::catalog::DELEGATION_GRANT_MANAGE,
+                now,
+            )
+            .await?;
+            if matches!(&manage_eval.decision, Decision::Allow) {
+                // Manager read access is allowed without a write audit row.
+            } else {
+                return Err(rejection_error(
+                    resolve_tenant_evaluation(
+                        pools,
+                        tx,
+                        actor,
+                        TenantEvaluationRequest {
+                            capability_raw: jixia_domain_authz::catalog::DELEGATION_GRANT_MANAGE,
+                            action: "delegation_grant.read",
+                            resource_kind: "delegation_grant",
+                            resource_id: Some(grant.id.as_uuid()),
+                        },
+                        manage_eval,
+                    )
+                    .await,
+                ));
+            }
+        }
     }
     tx.commit().await?;
     Ok(grant)
@@ -417,32 +543,42 @@ pub async fn revoke_delegation_grant(
         .ok_or_else(|| not_found("delegation grant not found"))?;
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let now = now_from_db(tx.executor()).await?;
-    let allowed = if actor == grant.delegator_principal_id {
-        ScopeManagerDecision {
-            allowed: true,
-            reason_code: "authz.allow",
+    let mut tx = tx;
+    let authorized = if actor == grant.delegator_principal_id {
+        PdpAuthorization {
             delegated_by_principal_id: None,
         }
     } else {
-        is_tenant_delegation_manager(tx.executor(), tenant_id, &actor_snapshot, now).await?
-    };
-    if !allowed.allowed {
-        tx.rollback().await?;
-        write_governance_deny(
-            pools,
-            GovernanceDenyRequest {
-                tenant_id,
-                actor_principal_id: Some(actor),
-                action: "delegation_grant.revoke",
-                resource_kind: "delegation_grant",
-                resource_id: Some(grant.id.as_uuid()),
-                reason_code: allowed.reason_code,
-                delegated_by_principal_id: allowed.delegated_by_principal_id,
-            },
+        let capability = builtin_capability(jixia_domain_authz::catalog::DELEGATION_GRANT_MANAGE)?;
+        let scope = ResourceScope::Tenant { tenant_id };
+        let evaluation = evaluate_pdp(
+            tx.executor(),
+            tenant_id,
+            &actor_snapshot,
+            &capability,
+            &scope,
+            now,
         )
         .await?;
-        return Err(forbidden("forbidden"));
-    }
+        let context = PepEvaluationContext {
+            actor_principal_id: actor,
+            capability_id: &capability,
+            action: "delegation_grant.revoke",
+            resource_kind: "delegation_grant",
+            resource_id: Some(grant.id.as_uuid()),
+            scope: &scope,
+        };
+        if matches!(&evaluation.decision, Decision::Allow) {
+            let (returned_tx, granted) =
+                resolve_pep_evaluation(pools, tx, &context, evaluation).await?;
+            tx = returned_tx;
+            granted
+        } else {
+            return Err(rejection_error(
+                resolve_pep_evaluation(pools, tx, &context, evaluation).await,
+            ));
+        }
+    };
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -490,7 +626,7 @@ pub async fn revoke_delegation_grant(
         tx.executor(),
         tenant_id,
         actor,
-        allowed.delegated_by_principal_id,
+        authorized.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_DELEGATION_GRANT_REVOKED,
             entity_type: EntityType::DelegationGrant,

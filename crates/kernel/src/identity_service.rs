@@ -4,14 +4,14 @@ use crate::auth::storage::{
     lock_principal_status_for_update, organization_from_row, principal_from_row,
 };
 use crate::auth::{decode, encode, AuthService, AuthenticatedSession};
-use crate::guard::{deny_request, DeniedContext, GuardDecision, Wave1Guard};
 use crate::idempotency::{persist, replay, IdempotencyRequest, StoredResponse};
 use crate::outbox::{
-    record_allowed_write, AllowedWrite, EVENT_CREDENTIAL_CREATED, EVENT_CREDENTIAL_REVOKED,
-    EVENT_ORGANIZATION_CREATED, EVENT_ORGANIZATION_TRANSITIONED, EVENT_ORGANIZATION_UPDATED,
-    EVENT_PRINCIPAL_CREATED, EVENT_PRINCIPAL_TRANSITIONED, EVENT_PRINCIPAL_UPDATED,
-    EVENT_TENANT_UPDATED,
+    record_allowed_write_attributed, AllowedWrite, EVENT_CREDENTIAL_CREATED,
+    EVENT_CREDENTIAL_REVOKED, EVENT_ORGANIZATION_CREATED, EVENT_ORGANIZATION_TRANSITIONED,
+    EVENT_ORGANIZATION_UPDATED, EVENT_PRINCIPAL_CREATED, EVENT_PRINCIPAL_TRANSITIONED,
+    EVENT_PRINCIPAL_UPDATED, EVENT_TENANT_UPDATED,
 };
+use crate::pdp::{enforce_pep, now_from_db, BatchPdpEvaluator, PepRequest, PrincipalSnapshot};
 use crate::{DbPools, KernelError};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
@@ -25,6 +25,14 @@ use jixia_contracts::{
     PrincipalUpdateRequest, Slug, StateTransitionRequest, Tenant, TenantId, TenantUpdateRequest,
     UtcTimestamp,
 };
+use jixia_contracts::{Decision, ResourceScope};
+use jixia_domain_authz::catalog::{
+    CREDENTIAL_IDENTITY_MANAGE, CREDENTIAL_IDENTITY_READ, ORGANIZATION_CREATE,
+    ORGANIZATION_LIFECYCLE_MANAGE, ORGANIZATION_READ, PRINCIPAL_IDENTITY_MANAGE,
+    PRINCIPAL_IDENTITY_READ, PRINCIPAL_SELF_MANAGE, PRINCIPAL_SELF_READ, TENANT_SETTINGS_MANAGE,
+    TENANT_SETTINGS_READ,
+};
+use jixia_domain_authz::ChunkedVisiblePage;
 use jixia_domain_identity::{
     credential_kind_as_str, credential_status_as_str, normalize_email, organization_status_as_str,
     parse_credential_kind, parse_credential_status, parse_tenant_status, personal_org_name,
@@ -130,8 +138,22 @@ pub async fn get_self_tenant(
     pools: &DbPools,
     session: &AuthenticatedSession,
 ) -> Result<Tenant, KernelError> {
-    let mut tx = pools.begin_tenant_tx(session.context.clone()).await?;
+    let tx = pools.begin_tenant_tx(session.context.clone()).await?;
     let tenant_id = tx.tenant_id();
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: TENANT_SETTINGS_READ,
+            action: "tenant.read",
+            resource_kind: "tenant",
+            resource_id: Some(tenant_id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let row = sqlx::query(
         "SELECT id::text AS id_text, slug, name, status, allow_self_registration, created_at, updated_at \
          FROM core.tenants WHERE id=$1",
@@ -155,22 +177,21 @@ pub async fn update_self_tenant(
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
     let actor = context.actor_principal_id();
-    let mut tx = pools.begin_tenant_tx(context).await?;
-    let decision = Wave1Guard::require_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "tenant.update",
-                resource_kind: "tenant",
-                resource_id: Some(tenant_id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let tx = pools.begin_tenant_tx(context).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: TENANT_SETTINGS_MANAGE,
+            action: "tenant.update",
+            resource_kind: "tenant",
+            resource_id: Some(tenant_id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -198,10 +219,11 @@ pub async fn update_self_tenant(
     .fetch_one(tx.executor())
     .await?;
     let tenant = tenant_from_row(&row)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_TENANT_UPDATED,
             entity_type: EntityType::Tenant,
@@ -237,42 +259,73 @@ pub async fn list_organizations(
 ) -> Result<ListResponse<Organization>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
-    let is_admin = Wave1Guard::is_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    let fetch_limit = i64::from(limit.value()) + 1;
-    let rows = sqlx::query(
-        "SELECT o.id::text AS id_text, o.tenant_id::text AS tenant_text, o.organization_kind, \
-         o.owner_principal_id::text AS owner_text, owner.kind AS owner_kind, o.slug, o.name, o.status, \
-         o.created_at, o.updated_at \
-         FROM core.organizations o \
-         LEFT JOIN core.principals owner ON owner.tenant_id=o.tenant_id AND owner.id=o.owner_principal_id \
-         WHERE o.tenant_id=$1 \
-           AND ($2::uuid IS NULL OR o.id < $2::uuid) \
-           AND ($3::boolean OR EXISTS (SELECT 1 FROM core.organization_memberships m \
-                WHERE m.tenant_id=o.tenant_id AND m.organization_id=o.id AND m.principal_id=$4 AND m.status='active')) \
-         ORDER BY o.id DESC LIMIT $5",
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let now = now_from_db(tx.executor()).await?;
+    let evaluator = BatchPdpEvaluator::new(
+        tx.executor(),
+        tenant_id,
+        &actor_snapshot,
+        ORGANIZATION_READ,
+        now,
     )
-    .bind(tenant_id.as_uuid())
-    .bind(cursor.map(|value| value.id()))
-    .bind(is_admin)
-    .bind(actor.as_uuid())
-    .bind(fetch_limit)
-    .fetch_all(tx.executor())
     .await?;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in &rows {
-        items.push(organization_from_row(row)?);
+    let limit_usize = limit.value() as usize;
+    let chunk = i64::from(limit.value()) + 20;
+    let mut last_id = cursor.map(|value| value.id());
+    let mut page = ChunkedVisiblePage::new(limit_usize);
+    loop {
+        let rows = sqlx::query(
+            "SELECT o.id::text AS id_text, o.tenant_id::text AS tenant_text, o.organization_kind, \
+             o.owner_principal_id::text AS owner_text, owner.kind AS owner_kind, o.slug, o.name, o.status, \
+             o.created_at, o.updated_at \
+             FROM core.organizations o \
+             LEFT JOIN core.principals owner ON owner.tenant_id=o.tenant_id AND owner.id=o.owner_principal_id \
+             WHERE o.tenant_id=$1::core.jixia_uuidv7 \
+               AND ($2::uuid IS NULL OR o.id < $2::uuid) \
+             ORDER BY o.id DESC LIMIT $3",
+        )
+        .bind(tenant_id.as_uuid())
+        .bind(last_id)
+        .bind(chunk)
+        .fetch_all(tx.executor())
+        .await?;
+        if rows.is_empty() {
+            break;
+        }
+        let fetched = rows.len();
+        let mut organizations = Vec::with_capacity(fetched);
+        for row in &rows {
+            let organization = organization_from_row(row)?;
+            last_id = Some(organization.id.as_uuid());
+            organizations.push(organization);
+        }
+        for organization in organizations {
+            let scope = ResourceScope::Organization {
+                tenant_id,
+                organization_id: organization.id,
+            };
+            let evaluation = evaluator.evaluate_scope(&scope)?;
+            if matches!(evaluation.decision, Decision::Allow) && !page.push(organization) {
+                break;
+            }
+        }
+        if page.has_more_visible() {
+            break;
+        }
+        if fetched < usize::try_from(chunk).unwrap_or(usize::MAX) {
+            break;
+        }
     }
-    let next_cursor = store_next_cursor(
-        &mut items,
-        rows.len(),
-        limit,
-        CursorEntity::Organization,
-        |organization| organization.id.as_uuid(),
-    )?;
+    let (visible, has_more_visible) = page.into_parts();
+    let next_cursor = if has_more_visible {
+        let last = visible.last().ok_or(KernelError::Crypto)?;
+        Some(KeysetCursor::new(CursorEntity::Organization, last.id.as_uuid())?.encode())
+    } else {
+        None
+    };
     tx.commit().await?;
-    Ok(ListResponse::new(items, next_cursor))
+    Ok(ListResponse::new(visible, next_cursor))
 }
 
 pub async fn create_organization(
@@ -285,7 +338,21 @@ pub async fn create_organization(
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
     let actor = context.actor_principal_id();
-    let mut tx = pools.begin_tenant_tx(context).await?;
+    let tx = pools.begin_tenant_tx(context).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ORGANIZATION_CREATE,
+            action: "organization.create",
+            resource_kind: "organization",
+            resource_id: None,
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -325,10 +392,11 @@ pub async fn create_organization(
     .bind(actor.as_uuid())
     .execute(tx.executor())
     .await?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ORGANIZATION_CREATED,
             entity_type: EntityType::Organization,
@@ -363,28 +431,27 @@ pub async fn get_organization(
 ) -> Result<Organization, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     let organization = find_organization(tx.executor(), organization_id)
         .await?
         .ok_or_else(|| not_found("organization not found"))?;
-    let decision =
-        Wave1Guard::require_org_active_member(tx.executor(), tenant_id, organization.id, actor)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "organization.read",
-                resource_kind: "organization",
-                resource_id: Some(organization.id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ORGANIZATION_READ,
+            action: "organization.read",
+            resource_kind: "organization",
+            resource_id: Some(organization.id.as_uuid()),
+            scope: ResourceScope::Organization {
+                tenant_id,
+                organization_id: organization.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     tx.commit().await?;
     Ok(organization)
 }
@@ -404,22 +471,23 @@ pub async fn update_organization(
     let organization = find_organization(tx.executor(), organization_id)
         .await?
         .ok_or_else(|| not_found("organization not found"))?;
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, organization.id, actor).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "organization.update",
-                resource_kind: "organization",
-                resource_id: Some(organization.id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ORGANIZATION_LIFECYCLE_MANAGE,
+            action: "organization.update",
+            resource_kind: "organization",
+            resource_id: Some(organization.id.as_uuid()),
+            scope: ResourceScope::Organization {
+                tenant_id,
+                organization_id: organization.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -461,10 +529,11 @@ pub async fn update_organization(
     let updated = find_organization(tx.executor(), organization.id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ORGANIZATION_UPDATED,
             entity_type: EntityType::Organization,
@@ -507,22 +576,23 @@ pub async fn transition_organization(
     let organization = find_organization(tx.executor(), organization_id)
         .await?
         .ok_or_else(|| not_found("organization not found"))?;
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, organization.id, actor).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "organization.transition",
-                resource_kind: "organization",
-                resource_id: Some(organization.id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ORGANIZATION_LIFECYCLE_MANAGE,
+            action: "organization.transition",
+            resource_kind: "organization",
+            resource_id: Some(organization.id.as_uuid()),
+            scope: ResourceScope::Organization {
+                tenant_id,
+                organization_id: organization.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -574,10 +644,11 @@ pub async fn transition_organization(
     let updated = find_organization(tx.executor(), organization.id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ORGANIZATION_TRANSITIONED,
             entity_type: EntityType::Organization,
@@ -613,23 +684,21 @@ pub async fn list_principals(
 ) -> Result<ListResponse<Principal>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
-    let mut tx = pools.begin_tenant_tx(context).await?;
-    let decision = Wave1Guard::require_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "principal.list",
-                resource_kind: "principal",
-                resource_id: None,
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let tx = pools.begin_tenant_tx(context).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: PRINCIPAL_IDENTITY_READ,
+            action: "principal.list",
+            resource_kind: "principal",
+            resource_id: None,
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let fetch_limit = i64::from(limit.value()) + 1;
     let rows = sqlx::query(
         "SELECT id::text AS id_text, tenant_id::text AS tenant_text, kind, email, display_name, \
@@ -667,22 +736,21 @@ pub async fn create_principal(
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
     let actor = context.actor_principal_id();
-    let mut tx = pools.begin_tenant_tx(context).await?;
-    let decision = Wave1Guard::require_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "principal.create",
-                resource_kind: "principal",
-                resource_id: None,
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let tx = pools.begin_tenant_tx(context).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: PRINCIPAL_IDENTITY_MANAGE,
+            action: "principal.create",
+            resource_kind: "principal",
+            resource_id: None,
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -741,10 +809,11 @@ pub async fn create_principal(
         .execute(tx.executor())
         .await?;
     }
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_PRINCIPAL_CREATED,
             entity_type: EntityType::Principal,
@@ -784,23 +853,25 @@ pub async fn get_principal(
     let principal = find_principal_for_path(tx.executor(), principal_id)
         .await?
         .ok_or_else(|| not_found("principal not found"))?;
-    let decision =
-        Wave1Guard::require_self_or_tenant_admin(tx.executor(), tenant_id, actor, principal.id)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "principal.read",
-                resource_kind: "principal",
-                resource_id: Some(principal.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let capability_raw = if actor == principal.id {
+        PRINCIPAL_SELF_READ
+    } else {
+        PRINCIPAL_IDENTITY_READ
+    };
+    let (tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw,
+            action: "principal.read",
+            resource_kind: "principal",
+            resource_id: Some(principal.id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     tx.commit().await?;
     Ok(principal)
 }
@@ -820,23 +891,25 @@ pub async fn update_principal(
     let target = find_principal_for_path(tx.executor(), principal_id)
         .await?
         .ok_or_else(|| not_found("principal not found"))?;
-    let decision =
-        Wave1Guard::require_self_or_tenant_admin(tx.executor(), tenant_id, actor, target.id)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "principal.update",
-                resource_kind: "principal",
-                resource_id: Some(target.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let capability_raw = if actor == target.id {
+        PRINCIPAL_SELF_MANAGE
+    } else {
+        PRINCIPAL_IDENTITY_MANAGE
+    };
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw,
+            action: "principal.update",
+            resource_kind: "principal",
+            resource_id: Some(target.id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -885,10 +958,11 @@ pub async fn update_principal(
     let updated = find_principal(tx.executor(), target.id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_PRINCIPAL_UPDATED,
             entity_type: EntityType::Principal,
@@ -931,21 +1005,20 @@ pub async fn transition_principal(
     let target = find_principal_for_path(tx.executor(), principal_id)
         .await?
         .ok_or_else(|| not_found("principal not found"))?;
-    let decision = Wave1Guard::require_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "principal.transition",
-                resource_kind: "principal",
-                resource_id: Some(target.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: PRINCIPAL_IDENTITY_MANAGE,
+            action: "principal.transition",
+            resource_kind: "principal",
+            resource_id: Some(target.id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -1027,10 +1100,11 @@ pub async fn transition_principal(
     let updated = find_principal(tx.executor(), target.id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_PRINCIPAL_TRANSITIONED,
             entity_type: EntityType::Principal,
@@ -1072,23 +1146,25 @@ pub async fn list_credentials(
     let target = find_principal_for_path(tx.executor(), principal_id)
         .await?
         .ok_or_else(|| not_found("principal not found"))?;
-    let decision =
-        Wave1Guard::require_self_or_tenant_admin(tx.executor(), tenant_id, actor, target.id)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "credential.list",
-                resource_kind: "principal",
-                resource_id: Some(target.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let capability_raw = if actor == target.id {
+        PRINCIPAL_SELF_READ
+    } else {
+        CREDENTIAL_IDENTITY_READ
+    };
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw,
+            action: "credential.list",
+            resource_kind: "principal",
+            resource_id: Some(target.id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let fetch_limit = i64::from(limit.value()) + 1;
     let rows = sqlx::query(
         "SELECT id::text AS id_text, tenant_id::text AS tenant_text, credential_kind, status, \
@@ -1134,27 +1210,25 @@ pub async fn create_credential(
     let pre_target = find_principal_for_path(precheck.executor(), principal_id)
         .await?
         .ok_or_else(|| not_found("principal not found"))?;
-    let decision = Wave1Guard::require_self_or_tenant_admin(
-        precheck.executor(),
-        tenant_id,
-        actor,
-        pre_target.id,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let capability_raw = if actor == pre_target.id {
+        PRINCIPAL_SELF_MANAGE
+    } else {
+        CREDENTIAL_IDENTITY_MANAGE
+    };
+    let (mut precheck, _authz) = enforce_pep(
+        pools,
+        precheck,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw,
+            action: "credential.create",
+            resource_kind: "principal",
+            resource_id: Some(pre_target.id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
     )
     .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            precheck,
-            actor,
-            DeniedContext {
-                action: "credential.create",
-                resource_kind: "principal",
-                resource_id: Some(pre_target.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
     if let Some(body) = replay(
         precheck.executor(),
         &scope,
@@ -1186,23 +1260,19 @@ pub async fn create_credential(
     let target = find_principal_for_path(tx.executor(), principal_id)
         .await?
         .ok_or_else(|| not_found("principal not found"))?;
-    let decision =
-        Wave1Guard::require_self_or_tenant_admin(tx.executor(), tenant_id, actor, target.id)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "credential.create",
-                resource_kind: "principal",
-                resource_id: Some(target.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw,
+            action: "credential.create",
+            resource_kind: "principal",
+            resource_id: Some(target.id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     if let Some(body) = replay(
         tx.executor(),
         &scope,
@@ -1242,10 +1312,11 @@ pub async fn create_credential(
     .fetch_one(tx.executor())
     .await?;
     let credential = credential_from_row(&row, target.id)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_CREDENTIAL_CREATED,
             entity_type: EntityType::Credential,
@@ -1288,23 +1359,25 @@ pub async fn revoke_credential(
     let target = find_principal_for_path(tx.executor(), principal_id)
         .await?
         .ok_or_else(|| not_found("principal not found"))?;
-    let decision =
-        Wave1Guard::require_self_or_tenant_admin(tx.executor(), tenant_id, actor, target.id)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "credential.revoke",
-                resource_kind: "credential",
-                resource_id: Some(credential_id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let capability_raw = if actor == target.id {
+        PRINCIPAL_SELF_MANAGE
+    } else {
+        CREDENTIAL_IDENTITY_MANAGE
+    };
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw,
+            action: "credential.revoke",
+            resource_kind: "credential",
+            resource_id: Some(credential_id.as_uuid()),
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -1360,10 +1433,11 @@ pub async fn revoke_credential(
     .fetch_one(tx.executor())
     .await?;
     let revoked = credential_from_row(&row, target.id)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_CREDENTIAL_REVOKED,
             entity_type: EntityType::Credential,

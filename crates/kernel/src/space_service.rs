@@ -1,24 +1,29 @@
 use crate::auth::storage::{find_organization, find_principal, lock_organization_status_for_share};
 use crate::auth::{decode, encode, AuthService, AuthenticatedSession};
-use crate::guard::{
-    deny_request, DeniedContext, GuardDecision, Wave1Guard, REASON_SPACE_NOT_VISIBLE,
-};
 use crate::idempotency::{persist, replay, IdempotencyRequest, StoredResponse};
 use crate::outbox::{
-    record_allowed_write, AllowedWrite, EVENT_SPACE_CONFIGURATION_UPDATED, EVENT_SPACE_CREATED,
-    EVENT_SPACE_POLICY_CREATED, EVENT_SPACE_POLICY_UPDATED, EVENT_SPACE_TRANSITIONED,
-    EVENT_SPACE_UPDATED,
+    record_allowed_write_attributed, AllowedWrite, EVENT_SPACE_CONFIGURATION_UPDATED,
+    EVENT_SPACE_CREATED, EVENT_SPACE_POLICY_CREATED, EVENT_SPACE_POLICY_UPDATED,
+    EVENT_SPACE_TRANSITIONED, EVENT_SPACE_UPDATED,
+};
+use crate::pdp::{
+    enforce_pep, now_from_db, BatchPdpEvaluator, PepRequest, PrincipalSnapshot, SpaceContext,
 };
 use crate::{DbPools, KernelError};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
-    transition_space as apply_space_transition, CapabilityId, CursorEntity, EntityType, ErrorCode,
-    EventOperation, KeysetCursor, ListResponse, OrganizationStatus, PageLimit, PatchField,
-    PrincipalId, Space, SpaceConfigId, SpaceConfiguration, SpaceConfigurationPutRequest,
-    SpaceCreateRequest, SpaceId, SpacePolicy, SpacePolicyCreateRequest, SpacePolicyId,
-    SpacePolicyUpdateRequest, SpaceStatus, SpaceUpdateRequest, StateTransitionRequest, TenantId,
-    UtcTimestamp,
+    transition_space as apply_space_transition, CapabilityId, CursorEntity, Decision, EntityType,
+    ErrorCode, EventOperation, KeysetCursor, ListResponse, OrganizationStatus, PageLimit,
+    PatchField, PrincipalId, ResourceScope, Space, SpaceConfigId, SpaceConfiguration,
+    SpaceConfigurationPutRequest, SpaceCreateRequest, SpaceId, SpacePolicy,
+    SpacePolicyCreateRequest, SpacePolicyId, SpacePolicyUpdateRequest, SpaceStatus,
+    SpaceUpdateRequest, StateTransitionRequest, TenantId, UtcTimestamp,
 };
+use jixia_domain_authz::catalog::{
+    SPACE_CONFIGURATION_MANAGE, SPACE_CONFIGURATION_READ, SPACE_CONTENT_READ,
+    SPACE_LIFECYCLE_MANAGE, SPACE_POLICY_MANAGE, SPACE_POLICY_READ,
+};
+use jixia_domain_authz::ChunkedVisiblePage;
 use jixia_domain_identity::{
     parse_principal_kind, validate_name, IdempotencyMethod, IdempotencyScope,
 };
@@ -244,51 +249,94 @@ pub async fn list_spaces(
 ) -> Result<ListResponse<Space>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
-    let is_admin = Wave1Guard::is_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    let fetch_limit = i64::from(limit.value()) + 1;
-    let rows = sqlx::query(
-        "SELECT s.id::text AS id_text, s.tenant_id::text AS tenant_text, \
-         s.organization_id::text AS organization_text, s.slug, s.name, s.visibility, s.status, \
-         s.created_at, s.updated_at, s.deleted_at \
-         FROM core.spaces s \
-         WHERE s.tenant_id=$1 AND s.status <> 'deleted' \
-           AND ($2::uuid IS NULL OR s.id < $2::uuid) \
-           AND ($3::boolean OR s.visibility='public' \
-             OR (s.visibility='organization' AND EXISTS (SELECT 1 FROM core.organization_memberships m \
-                  WHERE m.tenant_id=s.tenant_id AND m.organization_id=s.organization_id \
-                    AND m.principal_id=$4 AND m.status='active')) \
-             OR (s.visibility='private' AND ( \
-                  EXISTS (SELECT 1 FROM core.space_memberships sm \
-                          WHERE sm.tenant_id=s.tenant_id AND sm.space_id=s.id \
-                            AND sm.principal_id=$4 AND sm.status='active') \
-                  OR EXISTS (SELECT 1 FROM core.organization_memberships m \
-                             WHERE m.tenant_id=s.tenant_id AND m.organization_id=s.organization_id \
-                               AND m.principal_id=$4 AND m.status='active' \
-                               AND m.member_role IN ('owner','admin'))))) \
-         ORDER BY s.id DESC LIMIT $5",
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let now = now_from_db(tx.executor()).await?;
+    let mut evaluator = BatchPdpEvaluator::new(
+        tx.executor(),
+        tenant_id,
+        &actor_snapshot,
+        SPACE_CONTENT_READ,
+        now,
     )
-    .bind(tenant_id.as_uuid())
-    .bind(cursor.map(|value| value.id()))
-    .bind(is_admin)
-    .bind(actor.as_uuid())
-    .bind(fetch_limit)
-    .fetch_all(tx.executor())
     .await?;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in &rows {
-        items.push(space_from_row(row)?);
+    let limit_usize = limit.value() as usize;
+    let chunk = i64::from(limit.value()) + 20;
+    let mut last_id = cursor.map(|value| value.id());
+    let mut page = ChunkedVisiblePage::new(limit_usize);
+    loop {
+        let rows = sqlx::query(
+            "SELECT s.id::text AS id_text, s.tenant_id::text AS tenant_text, \
+             s.organization_id::text AS organization_text, s.slug, s.name, s.visibility, s.status, \
+             s.created_at, s.updated_at, s.deleted_at, \
+             coalesce(c.require_approval_for_high_risk, FALSE) AS require_approval_for_high_risk \
+             FROM core.spaces s \
+             LEFT JOIN core.space_configurations c \
+               ON c.tenant_id=s.tenant_id AND c.space_id=s.id \
+             WHERE s.tenant_id=$1::core.jixia_uuidv7 AND s.status <> 'deleted' \
+               AND ($2::uuid IS NULL OR s.id < $2::uuid) \
+             ORDER BY s.id DESC LIMIT $3",
+        )
+        .bind(tenant_id.as_uuid())
+        .bind(last_id)
+        .bind(chunk)
+        .fetch_all(tx.executor())
+        .await?;
+        if rows.is_empty() {
+            break;
+        }
+        let fetched = rows.len();
+        let mut spaces = Vec::with_capacity(fetched);
+        let mut space_ids = Vec::with_capacity(fetched);
+        let mut preloaded: std::collections::HashMap<SpaceId, SpaceContext> =
+            std::collections::HashMap::new();
+        for row in &rows {
+            let space = space_from_row(row)?;
+            last_id = Some(space.id.as_uuid());
+            let require_approval_for_high_risk: bool =
+                row.try_get("require_approval_for_high_risk")?;
+            preloaded.insert(
+                space.id,
+                SpaceContext {
+                    organization_id: space.organization_id,
+                    visibility: space.visibility,
+                    status: space.status,
+                    require_approval_for_high_risk,
+                },
+            );
+            space_ids.push(space.id);
+            spaces.push(space);
+        }
+        evaluator
+            .load_chunk(tx.executor(), &space_ids, Some(&preloaded))
+            .await?;
+        for space in spaces {
+            let scope = ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
+            };
+            let evaluation = evaluator.evaluate_scope(&scope)?;
+            if matches!(evaluation.decision, Decision::Allow) && !page.push(space) {
+                break;
+            }
+        }
+        if page.has_more_visible() {
+            break;
+        }
+        if fetched < usize::try_from(chunk).unwrap_or(usize::MAX) {
+            break;
+        }
     }
-    let next_cursor = if rows.len() > limit.value() as usize {
-        items.truncate(limit.value() as usize);
-        let last = items.last().ok_or(KernelError::Crypto)?;
+    let (visible, has_more_visible) = page.into_parts();
+    let next_cursor = if has_more_visible {
+        let last = visible.last().ok_or(KernelError::Crypto)?;
         Some(KeysetCursor::new(CursorEntity::Space, last.id.as_uuid())?.encode())
     } else {
         None
     };
     tx.commit().await?;
-    Ok(ListResponse::new(items, next_cursor))
+    Ok(ListResponse::new(visible, next_cursor))
 }
 
 pub async fn create_space(
@@ -305,22 +353,23 @@ pub async fn create_space(
     let organization = find_organization(tx.executor(), request.organization_id)
         .await?
         .ok_or_else(|| not_found("organization not found"))?;
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, organization.id, actor).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space.create",
-                resource_kind: "organization",
-                resource_id: Some(organization.id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_LIFECYCLE_MANAGE,
+            action: "space.create",
+            resource_kind: "organization",
+            resource_id: Some(organization.id.as_uuid()),
+            scope: ResourceScope::Organization {
+                tenant_id,
+                organization_id: organization.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -370,10 +419,11 @@ pub async fn create_space(
     .bind(space.id.as_uuid())
     .execute(tx.executor())
     .await?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_SPACE_CREATED,
             entity_type: EntityType::Space,
@@ -408,7 +458,6 @@ pub async fn get_space(
 ) -> Result<Space, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     let space = find_space(tx.executor(), tenant_id, space_id)
         .await?
@@ -416,21 +465,24 @@ pub async fn get_space(
     if space.status == SpaceStatus::Deleted {
         return Err(not_found("space not found"));
     }
-    let allowed = Wave1Guard::can_read_space(tx.executor(), tenant_id, actor, &space).await?;
-    if !allowed {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space.read",
-                resource_kind: "space",
-                resource_id: Some(space.id.as_uuid()),
-                reason_code: REASON_SPACE_NOT_VISIBLE,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_CONTENT_READ,
+            action: "space.read",
+            resource_kind: "space",
+            resource_id: Some(space.id.as_uuid()),
+            scope: ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     tx.commit().await?;
     Ok(space)
 }
@@ -453,23 +505,24 @@ pub async fn update_space(
     if space.status == SpaceStatus::Deleted {
         return Err(not_found("space not found"));
     }
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, space.organization_id, actor)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space.update",
-                resource_kind: "space",
-                resource_id: Some(space.id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_LIFECYCLE_MANAGE,
+            action: "space.update",
+            resource_kind: "space",
+            resource_id: Some(space.id.as_uuid()),
+            scope: ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -515,10 +568,11 @@ pub async fn update_space(
     let updated = find_space(tx.executor(), tenant_id, space.id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_SPACE_UPDATED,
             entity_type: EntityType::Space,
@@ -561,23 +615,32 @@ pub async fn transition_space(
     let space = find_space(tx.executor(), tenant_id, space_id)
         .await?
         .ok_or_else(|| not_found("space not found"))?;
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, space.organization_id, actor)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space.transition",
-                resource_kind: "space",
-                resource_id: Some(space.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let transition_scope = if space.status == SpaceStatus::Deleted {
+        ResourceScope::Organization {
+            tenant_id,
+            organization_id: space.organization_id,
+        }
+    } else {
+        ResourceScope::Space {
+            tenant_id,
+            organization_id: space.organization_id,
+            space_id: space.id,
+        }
+    };
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_LIFECYCLE_MANAGE,
+            action: "space.transition",
+            resource_kind: "space",
+            resource_id: Some(space.id.as_uuid()),
+            scope: transition_scope,
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -634,10 +697,11 @@ pub async fn transition_space(
     let updated = find_space(tx.executor(), tenant_id, space.id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_SPACE_TRANSITIONED,
             entity_type: EntityType::Space,
@@ -674,7 +738,6 @@ pub async fn list_space_policies(
 ) -> Result<ListResponse<SpacePolicy>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     let space = find_space(tx.executor(), tenant_id, space_id)
         .await?
@@ -682,23 +745,24 @@ pub async fn list_space_policies(
     if space.status == SpaceStatus::Deleted {
         return Err(not_found("space not found"));
     }
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, space.organization_id, actor)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space_policy.list",
-                resource_kind: "space",
-                resource_id: Some(space.id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_POLICY_READ,
+            action: "space_policy.list",
+            resource_kind: "space",
+            resource_id: Some(space.id.as_uuid()),
+            scope: ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let fetch_limit = i64::from(limit.value()) + 1;
     let rows = sqlx::query(
         "SELECT p.id::text AS id_text, p.tenant_id::text AS tenant_text, \
@@ -748,23 +812,24 @@ pub async fn create_space_policy(
     if space.status == SpaceStatus::Deleted {
         return Err(not_found("space not found"));
     }
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, space.organization_id, actor)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space_policy.create",
-                resource_kind: "space",
-                resource_id: Some(space.id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_POLICY_MANAGE,
+            action: "space_policy.create",
+            resource_kind: "space",
+            resource_id: Some(space.id.as_uuid()),
+            scope: ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -820,10 +885,11 @@ pub async fn create_space_policy(
     let policy = find_space_policy(tx.executor(), tenant_id, space.id, policy_id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_SPACE_POLICY_CREATED,
             entity_type: EntityType::SpacePolicy,
@@ -870,23 +936,24 @@ pub async fn update_space_policy(
     if space.status == SpaceStatus::Deleted {
         return Err(not_found("space not found"));
     }
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, space.organization_id, actor)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space_policy.update",
-                resource_kind: "space_policy",
-                resource_id: Some(policy_id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_POLICY_MANAGE,
+            action: "space_policy.update",
+            resource_kind: "space_policy",
+            resource_id: Some(policy_id.as_uuid()),
+            scope: ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -954,10 +1021,11 @@ pub async fn update_space_policy(
     let updated = find_space_policy(tx.executor(), tenant_id, space.id, policy.id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_SPACE_POLICY_UPDATED,
             entity_type: EntityType::SpacePolicy,
@@ -992,7 +1060,6 @@ pub async fn get_space_configuration(
 ) -> Result<SpaceConfiguration, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     let space = find_space(tx.executor(), tenant_id, space_id)
         .await?
@@ -1000,23 +1067,24 @@ pub async fn get_space_configuration(
     if space.status == SpaceStatus::Deleted {
         return Err(not_found("space not found"));
     }
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, space.organization_id, actor)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space_configuration.read",
-                resource_kind: "space",
-                resource_id: Some(space.id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_CONFIGURATION_READ,
+            action: "space_configuration.read",
+            resource_kind: "space",
+            resource_id: Some(space.id.as_uuid()),
+            scope: ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let row = sqlx::query(
         "SELECT id::text AS id_text, tenant_id::text AS tenant_text, \
          space_id::text AS space_text, version, require_approval_for_high_risk, \
@@ -1054,23 +1122,24 @@ pub async fn put_space_configuration(
     if space.status == SpaceStatus::Deleted {
         return Err(not_found("space not found"));
     }
-    let decision =
-        Wave1Guard::require_org_manager(tx.executor(), tenant_id, space.organization_id, actor)
-            .await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "space_configuration.update",
-                resource_kind: "space",
-                resource_id: Some(space.id.as_uuid()),
-                reason_code,
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: SPACE_CONFIGURATION_MANAGE,
+            action: "space_configuration.update",
+            resource_kind: "space",
+            resource_id: Some(space.id.as_uuid()),
+            scope: ResourceScope::Space {
+                tenant_id,
+                organization_id: space.organization_id,
+                space_id: space.id,
             },
-        )
-        .await?);
-    }
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -1130,10 +1199,11 @@ pub async fn put_space_configuration(
         detail: "space configuration version mismatch",
     })?;
     let updated = space_configuration_from_row(&row)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_SPACE_CONFIGURATION_UPDATED,
             entity_type: EntityType::SpaceConfiguration,
