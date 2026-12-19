@@ -1205,6 +1205,344 @@ async function main(): Promise<void> {
       412,
       "application/problem+json",
     );
+
+    const pr2Key = (suffix: string): string => `live-pr2-${suffix}-${nonce}`;
+    const capabilitySuffix = nonce.replace(/[^a-z0-9]/g, "").slice(-24);
+    const capabilityId = `live.pr2.cap${capabilitySuffix}`;
+    recordExchange(
+      "pr2_list_organization_memberships_initial",
+      "organization-membership-list",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/organizations/${organizationId}/memberships`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    const createdOrganizationMembership = recordExchange(
+      "pr2_create_organization_membership",
+      "organization-membership",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/organizations/${organizationId}/memberships`,
+        { ...authA, "Idempotency-Key": pr2Key("org-membership-create") },
+        { principal_id: principalId, member_role: "member" },
+      ),
+      201,
+      "application/json",
+    );
+    const organizationMembershipId = stringField(
+      objectValue(createdOrganizationMembership.value, "organizationMembership"),
+      "id",
+      "organizationMembership",
+    );
+    recordExchange(
+      "pr2_update_organization_membership",
+      "organization-membership",
+      await api(
+        baseUrl,
+        "PATCH",
+        `/api/v1/organizations/${organizationId}/memberships/${organizationMembershipId}`,
+        { ...authA, "Idempotency-Key": pr2Key("org-membership-update") },
+        { member_role: "admin" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_transition_organization_membership",
+      "organization-membership",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/organizations/${organizationId}/memberships/${organizationMembershipId}/transitions`,
+        { ...authA, "Idempotency-Key": pr2Key("org-membership-transition") },
+        { to_status: "active" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_list_space_memberships_initial",
+      "space-membership-list",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/spaces/${spaceId}/memberships`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    const createdSpaceMembership = recordExchange(
+      "pr2_create_space_membership",
+      "space-membership",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/spaces/${spaceId}/memberships`,
+        { ...authA, "Idempotency-Key": pr2Key("space-membership-create") },
+        { principal_id: principalId },
+      ),
+      201,
+      "application/json",
+    );
+    const spaceMembershipId = stringField(
+      objectValue(createdSpaceMembership.value, "spaceMembership"),
+      "id",
+      "spaceMembership",
+    );
+    recordExchange(
+      "pr2_transition_space_membership",
+      "space-membership",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/spaces/${spaceId}/memberships/${spaceMembershipId}/transitions`,
+        { ...authA, "Idempotency-Key": pr2Key("space-membership-transition") },
+        { to_status: "active" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_list_roles_initial",
+      "role-list",
+      await api(baseUrl, "GET", "/api/v1/roles", authA, undefined),
+      200,
+      "application/json",
+    );
+    const createdRole = recordExchange(
+      "pr2_create_role",
+      "role",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/roles",
+        { ...authA, "Idempotency-Key": pr2Key("role-create") },
+        {
+          scope_kind: "organization",
+          organization_id: organizationId,
+          name: `Live Org Role ${nonce}`,
+          description: "Live org role",
+        },
+      ),
+      201,
+      "application/json",
+    );
+    const roleId = stringField(
+      objectValue(createdRole.value, "role"),
+      "id",
+      "role",
+    );
+    recordExchange(
+      "pr2_get_role",
+      "role",
+      await api(baseUrl, "GET", `/api/v1/roles/${roleId}`, authA, undefined),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_update_role",
+      "role",
+      await api(
+        baseUrl,
+        "PATCH",
+        `/api/v1/roles/${roleId}`,
+        { ...authA, "Idempotency-Key": pr2Key("role-update") },
+        { description: "Live org role updated" },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_list_permissions_initial",
+      "permission-list",
+      await api(baseUrl, "GET", "/api/v1/permissions", authA, undefined),
+      200,
+      "application/json",
+    );
+    const createdPermission = recordExchange(
+      "pr2_create_permission",
+      "permission",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/permissions",
+        { ...authA, "Idempotency-Key": pr2Key("permission-create") },
+        {
+          capability_id: capabilityId,
+          risk_level: "low",
+          description: "Live permission",
+        },
+      ),
+      201,
+      "application/json",
+    );
+    const permissionId = stringField(
+      objectValue(createdPermission.value, "permission"),
+      "id",
+      "permission",
+    );
+    recordExchange(
+      "pr2_list_role_permissions_initial",
+      "permission-list",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/roles/${roleId}/permissions`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_bind_role_permission",
+      "permission",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/roles/${roleId}/permissions`,
+        { ...authA, "Idempotency-Key": pr2Key("role-permission-bind") },
+        { permission_id: permissionId },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_list_role_permissions_bound",
+      "permission-list",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/roles/${roleId}/permissions`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_unbind_role_permission",
+      "none",
+      await api(
+        baseUrl,
+        "DELETE",
+        `/api/v1/roles/${roleId}/permissions/${permissionId}`,
+        { ...authA, "Idempotency-Key": pr2Key("role-permission-unbind") },
+        undefined,
+      ),
+      204,
+      null,
+    );
+    recordExchange(
+      "pr2_list_role_assignments_initial",
+      "principal-role-assignment-list",
+      await api(baseUrl, "GET", "/api/v1/role-assignments", authA, undefined),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_create_role_assignment",
+      "principal-role-assignment",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/role-assignments",
+        { ...authA, "Idempotency-Key": pr2Key("role-assignment-create") },
+        {
+          principal_id: principalId,
+          role_id: roleId,
+          scope_kind: "organization",
+          organization_id: organizationId,
+        },
+      ),
+      201,
+      "application/json",
+    );
+    recordExchange(
+      "pr2_problem_400_scope_mismatch",
+      "problem",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/roles",
+        { ...authA, "Idempotency-Key": pr2Key("role-bad-scope") },
+        {
+          scope_kind: "tenant",
+          organization_id: organizationId,
+          name: "Live Bad Scope Role",
+        },
+      ),
+      400,
+      "application/problem+json",
+    );
+    recordExchange(
+      "pr2_problem_400_unknown_query",
+      "problem",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/roles/${roleId}/permissions?limit=5`,
+        authA,
+        undefined,
+      ),
+      400,
+      "application/problem+json",
+    );
+    recordExchange(
+      "pr2_problem_403_permission_create",
+      "problem",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/permissions",
+        { Authorization: `Bearer ${userCToken}` },
+        {
+          capability_id: `live.pr2.forbidden${capabilitySuffix}`,
+          risk_level: "low",
+          description: "Forbidden permission",
+        },
+      ),
+      403,
+      "application/problem+json",
+    );
+    recordExchange(
+      "pr2_problem_404_role",
+      "problem",
+      await api(
+        baseUrl,
+        "GET",
+        "/api/v1/roles/rol_01900000-0000-7000-8000-000000000999",
+        authA,
+        undefined,
+      ),
+      404,
+      "application/problem+json",
+    );
+    recordExchange(
+      "pr2_problem_409_duplicate_permission",
+      "problem",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/permissions",
+        { ...authA, "Idempotency-Key": pr2Key("permission-duplicate") },
+        {
+          capability_id: capabilityId,
+          risk_level: "low",
+          description: "Duplicate live permission",
+        },
+      ),
+      409,
+      "application/problem+json",
+    );
     if (tenantAId.length === 0) {
       throw new Error("tenant id must not be empty");
     }
@@ -1282,8 +1620,13 @@ async function main(): Promise<void> {
     "organization-list": "organization",
     "principal-list": "principal",
     "credential-list": "credential",
+    "organization-membership-list": "organization-membership",
     "space-list": "space",
+    "space-membership-list": "space-membership",
     "space-policy-list": "space-policy",
+    "role-list": "role",
+    "permission-list": "permission",
+    "principal-role-assignment-list": "principal-role-assignment",
   };
   for (const [listName, itemName] of Object.entries(listEnvelopes)) {
     ajv.addSchema({
@@ -1387,6 +1730,36 @@ async function main(): Promise<void> {
     "space-policy-list": z
       .object({
         items: z.array(schemaRegistry["space-policy"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "organization-membership-list": z
+      .object({
+        items: z.array(schemaRegistry["organization-membership"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "space-membership-list": z
+      .object({
+        items: z.array(schemaRegistry["space-membership"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "role-list": z
+      .object({
+        items: z.array(schemaRegistry["role"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "permission-list": z
+      .object({
+        items: z.array(schemaRegistry["permission"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "principal-role-assignment-list": z
+      .object({
+        items: z.array(schemaRegistry["principal-role-assignment"]),
         next_cursor: z.string().nullable().optional(),
       })
       .strict(),

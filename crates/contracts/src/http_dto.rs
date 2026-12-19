@@ -1,5 +1,5 @@
-use crate::id::{OrganizationId, PrincipalId, PrincipalKind};
-use crate::state::{CredentialKind, PolicyEffect, Visibility};
+use crate::id::{OrganizationId, PermissionId, PrincipalId, PrincipalKind, RoleId, SpaceId};
+use crate::state::{CredentialKind, MemberRole, PolicyEffect, RiskLevel, ScopeKind, Visibility};
 use crate::timestamp::UtcTimestamp;
 use crate::{CapabilityId, Slug};
 use serde::de::{self, Deserializer};
@@ -294,6 +294,73 @@ pub struct SpacePolicyUpdateRequest {
     pub principal_kind: PatchField<PrincipalKind>,
     #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     pub capability_id: Option<CapabilityId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrganizationMembershipCreateRequest {
+    pub principal_id: PrincipalId,
+    pub member_role: MemberRole,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrganizationMembershipUpdateRequest {
+    pub member_role: MemberRole,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceMembershipCreateRequest {
+    pub principal_id: PrincipalId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleCreateRequest {
+    pub scope_kind: ScopeKind,
+    #[serde(default)]
+    pub organization_id: Option<OrganizationId>,
+    #[serde(default)]
+    pub space_id: Option<SpaceId>,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleUpdateRequest {
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: PatchField<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionCreateRequest {
+    pub capability_id: CapabilityId,
+    pub risk_level: RiskLevel,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolePermissionBindRequest {
+    pub permission_id: PermissionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleAssignmentCreateRequest {
+    pub principal_id: PrincipalId,
+    pub role_id: RoleId,
+    pub scope_kind: ScopeKind,
+    #[serde(default)]
+    pub organization_id: Option<OrganizationId>,
+    #[serde(default)]
+    pub space_id: Option<SpaceId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

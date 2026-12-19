@@ -42,6 +42,22 @@ where
     }
 }
 
+pub struct EmptyQueryExtractor;
+
+impl<S> FromRequestParts<S> for EmptyQueryExtractor
+where
+    S: Send + Sync,
+{
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        if parts.uri.query().is_some_and(|query| !query.is_empty()) {
+            return Err(HttpError::validation());
+        }
+        Ok(Self)
+    }
+}
+
 pub struct PageQueryExtractor {
     cursor: Option<String>,
     limit: PageLimit,

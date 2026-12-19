@@ -88,7 +88,7 @@ fn space_from_row(row: &PgRow) -> Result<Space, KernelError> {
     })
 }
 
-async fn find_space(
+pub(crate) async fn find_space(
     conn: &mut sqlx::PgConnection,
     tenant_id: TenantId,
     space_id: SpaceId,
@@ -124,7 +124,7 @@ async fn lock_space_status_for_update(
     }
 }
 
-async fn lock_space_status_for_share(
+pub(crate) async fn lock_space_status_for_share(
     conn: &mut sqlx::PgConnection,
     tenant_id: TenantId,
     space_id: SpaceId,

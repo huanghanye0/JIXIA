@@ -8,11 +8,14 @@ pub mod http_dto;
 pub mod id;
 pub use http_dto::{
     CredentialCreateRequest, ErrorCode, ErrorDetail, InitialAdmin, LoginRequest,
-    OrganizationCreateRequest, OrganizationUpdateRequest, PatchField, PrincipalCreateRequest,
-    PrincipalUpdateRequest, Problem, RegisterRequest, SpaceConfigurationPutRequest,
-    SpaceCreateRequest, SpacePolicyCreateRequest, SpacePolicyUpdateRequest, SpaceUpdateRequest,
-    StateTransitionRequest, SystemBootstrapAdminRequest, SystemTenantCreateRequest,
-    TenantUpdateRequest,
+    OrganizationCreateRequest, OrganizationMembershipCreateRequest,
+    OrganizationMembershipUpdateRequest, OrganizationUpdateRequest, PatchField,
+    PermissionCreateRequest, PrincipalCreateRequest, PrincipalUpdateRequest, Problem,
+    RegisterRequest, RoleAssignmentCreateRequest, RoleCreateRequest, RolePermissionBindRequest,
+    RoleUpdateRequest, SpaceConfigurationPutRequest, SpaceCreateRequest,
+    SpaceMembershipCreateRequest, SpacePolicyCreateRequest, SpacePolicyUpdateRequest,
+    SpaceUpdateRequest, StateTransitionRequest, SystemBootstrapAdminRequest,
+    SystemTenantCreateRequest, TenantUpdateRequest,
 };
 pub mod pagination;
 pub use pagination::{
@@ -30,8 +33,8 @@ pub use authz::{
     PeppedEvaluation, PolicyRule,
 };
 pub use dto::{
-    AgentRun, ApprovalRequest, AuditLog, AuthSessionResponse, Credential, DelegationGrant,
-    Organization, OrganizationMembership, OutboxEvent, Permission, Principal,
+    validate_scope_fields, AgentRun, ApprovalRequest, AuditLog, AuthSessionResponse, Credential,
+    DelegationGrant, Organization, OrganizationMembership, OutboxEvent, Permission, Principal,
     PrincipalRoleAssignment, Resource, Role, Space, SpaceConfiguration, SpaceMembership,
     SpacePolicy, SystemTenantCreateResponse, Tenant, TokenType,
 };

@@ -1,7 +1,8 @@
 use crate::config::ConfigError;
 use crate::{
     handlers::{
-        auth, credentials, organizations, principals, spaces, system, tenant as tenant_handlers,
+        auth, credentials, memberships, organizations, permissions, principals, role_assignments,
+        roles, spaces, system, tenant as tenant_handlers,
     },
     middleware,
 };
@@ -9,7 +10,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use http::header;
 use jixia_kernel::{AuthService, DbPools, KernelError};
@@ -124,6 +125,52 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/spaces/{space_id}/configuration",
             get(spaces::get_space_configuration).put(spaces::put_space_configuration),
+        )
+        .route(
+            "/api/v1/organizations/{organization_id}/memberships",
+            get(memberships::list_organization_memberships)
+                .post(memberships::create_organization_membership),
+        )
+        .route(
+            "/api/v1/organizations/{organization_id}/memberships/{membership_id}",
+            patch(memberships::update_organization_membership),
+        )
+        .route(
+            "/api/v1/organizations/{organization_id}/memberships/{membership_id}/transitions",
+            post(memberships::transition_organization_membership),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/memberships",
+            get(memberships::list_space_memberships).post(memberships::create_space_membership),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/memberships/{membership_id}/transitions",
+            post(memberships::transition_space_membership),
+        )
+        .route(
+            "/api/v1/roles",
+            get(roles::list_roles).post(roles::create_role),
+        )
+        .route(
+            "/api/v1/roles/{role_id}",
+            get(roles::get_role).patch(roles::update_role),
+        )
+        .route(
+            "/api/v1/permissions",
+            get(permissions::list_permissions).post(permissions::create_permission),
+        )
+        .route(
+            "/api/v1/roles/{role_id}/permissions",
+            get(permissions::list_role_permissions).post(permissions::bind_role_permission),
+        )
+        .route(
+            "/api/v1/roles/{role_id}/permissions/{permission_id}",
+            delete(permissions::unbind_role_permission),
+        )
+        .route(
+            "/api/v1/role-assignments",
+            get(role_assignments::list_role_assignments)
+                .post(role_assignments::create_role_assignment),
         )
         .route_layer(from_fn_with_state(state.clone(), middleware::tenant_auth));
     let system = Router::new()
