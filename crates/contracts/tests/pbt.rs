@@ -5,13 +5,16 @@ use jixia_contracts::{
     ApprovalRequestId, AuditLogId, AuthorizationRequest, CapabilityId, CredentialCreateRequest,
     CredentialId, CredentialStatus, CursorEntity, Decision, DelegationGrant, DelegationGrantId,
     DelegationGrantStatus, DenyReason, EventEnvelope, EventId, KeysetCursor, ListResponse,
-    MembershipId, MembershipStatus, OrganizationCreateRequest, OrganizationId, OrganizationStatus,
-    OrganizationUpdateRequest, PageLimit, PatchField, PermissionId, PolicyEffect, PolicyRule,
-    PrincipalCreateRequest, PrincipalId, PrincipalKind, PrincipalStatus, PrincipalUpdateRequest,
-    ResourceId, RoleAssignmentId, RoleId, SpaceConfigId, SpaceConfigurationPutRequest,
-    SpaceCreateRequest, SpaceId, SpacePolicyCreateRequest, SpacePolicyId, SpacePolicyUpdateRequest,
-    SpaceStatus, SpaceUpdateRequest, StateTransitionRequest, TenantId, TenantStatus,
-    TenantUpdateRequest, UtcTimestamp, CODE_INVALID_STATE_TRANSITION, MAX_CURSOR_LEN,
+    MembershipId, MembershipStatus, OrganizationCreateRequest, OrganizationId,
+    OrganizationMembershipCreateRequest, OrganizationMembershipUpdateRequest, OrganizationStatus,
+    OrganizationUpdateRequest, PageLimit, PatchField, PermissionCreateRequest, PermissionId,
+    PolicyEffect, PolicyRule, PrincipalCreateRequest, PrincipalId, PrincipalKind, PrincipalStatus,
+    PrincipalUpdateRequest, ResourceId, RoleAssignmentCreateRequest, RoleAssignmentId,
+    RoleCreateRequest, RoleId, RolePermissionBindRequest, RoleUpdateRequest, ScopeKind,
+    SpaceConfigId, SpaceConfigurationPutRequest, SpaceCreateRequest, SpaceId,
+    SpaceMembershipCreateRequest, SpacePolicyCreateRequest, SpacePolicyId,
+    SpacePolicyUpdateRequest, SpaceStatus, SpaceUpdateRequest, StateTransitionRequest, TenantId,
+    TenantStatus, TenantUpdateRequest, UtcTimestamp, CODE_INVALID_STATE_TRANSITION, MAX_CURSOR_LEN,
     MAX_EVENT_HOP_COUNT,
 };
 use proptest::prelude::*;
@@ -40,7 +43,7 @@ fn announce(property: &str) {
     if !announced.iter().any(|existing| existing == property) {
         announced.push(property.to_owned());
         println!(
-            "PBT property={property} seed={PBT_SEED} cases={PBT_CASES} iterations={PBT_CASES}"
+            "PBT property={property} seed=0x004a_4958_4941 ({PBT_SEED}) cases={PBT_CASES} iterations={PBT_CASES}"
         );
     }
 }
@@ -1274,5 +1277,381 @@ proptest! {
     ) {
         announce("pbt_wave1_request_strict_unknown_field_and_null_rejection");
         check_wave1_request_dto(dto_index, &unknown_key, null_selector)?;
+    }
+}
+
+const PBT_ORG_B: &str = "org_01900000-0000-7000-8000-000000000105";
+const PBT_SPACE_ID: &str = "spc_01900000-0000-7000-8000-000000000106";
+const PBT_ROLE_ID: &str = "rol_01900000-0000-7000-8000-000000000107";
+const PBT_PERMISSION_ID: &str = "prm_01900000-0000-7000-8000-000000000108";
+
+macro_rules! reject_pr2_unknown_field {
+    ($ty:ty, $base:expr, $key:expr) => {{
+        let mut value = $base.clone();
+        value[$key] = json!(true);
+        prop_assert!(
+            serde_json::from_value::<$ty>(value).is_err(),
+            "{} accepted an unknown field",
+            stringify!($ty)
+        );
+    }};
+}
+
+macro_rules! reject_pr2_null_field {
+    ($ty:ty, $base:expr, $field:expr) => {{
+        let mut value = $base.clone();
+        value[$field] = Value::Null;
+        prop_assert!(
+            serde_json::from_value::<$ty>(value).is_err(),
+            "{} accepted null for {}",
+            stringify!($ty),
+            $field
+        );
+    }};
+}
+
+fn check_wave1_pr2_request_dto(
+    dto_index: usize,
+    unknown_key: &str,
+    null_selector: usize,
+) -> Result<(), TestCaseError> {
+    let _ = null_selector;
+    match dto_index {
+        0 => {
+            let base = json!({"principal_id": PBT_USR_ID, "member_role": "member"});
+            reject_pr2_unknown_field!(OrganizationMembershipCreateRequest, base, unknown_key);
+            reject_pr2_null_field!(OrganizationMembershipCreateRequest, base, "principal_id");
+            reject_pr2_null_field!(OrganizationMembershipCreateRequest, base, "member_role");
+            let invalid = serde_json::from_value::<OrganizationMembershipCreateRequest>(
+                json!({"principal_id": PBT_USR_ID, "member_role": "invalid"}),
+            );
+            prop_assert!(invalid.is_err());
+            let parsed = match serde_json::from_value::<OrganizationMembershipCreateRequest>(base) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid org membership create rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.member_role, jixia_contracts::MemberRole::Member);
+        }
+        1 => {
+            let base = json!({"member_role": "admin"});
+            reject_pr2_unknown_field!(OrganizationMembershipUpdateRequest, base, unknown_key);
+            reject_pr2_null_field!(OrganizationMembershipUpdateRequest, base, "member_role");
+            let invalid = serde_json::from_value::<OrganizationMembershipUpdateRequest>(
+                json!({"member_role": "invalid"}),
+            );
+            prop_assert!(invalid.is_err());
+            let parsed = match serde_json::from_value::<OrganizationMembershipUpdateRequest>(base) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid org membership update rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.member_role, jixia_contracts::MemberRole::Admin);
+        }
+        2 => {
+            let base = json!({"principal_id": PBT_USR_ID});
+            reject_pr2_unknown_field!(SpaceMembershipCreateRequest, base, unknown_key);
+            reject_pr2_null_field!(SpaceMembershipCreateRequest, base, "principal_id");
+            let parsed = match serde_json::from_value::<SpaceMembershipCreateRequest>(base) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid space membership create rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.principal_id.to_external(), PBT_USR_ID);
+        }
+        3 => {
+            let base = json!({
+                "scope_kind": "organization",
+                "organization_id": PBT_ORG_ID,
+                "space_id": null,
+                "name": "Org Role",
+                "description": "Role description"
+            });
+            reject_pr2_unknown_field!(RoleCreateRequest, base, unknown_key);
+            reject_pr2_null_field!(RoleCreateRequest, base, "scope_kind");
+            reject_pr2_null_field!(RoleCreateRequest, base, "name");
+            let invalid = serde_json::from_value::<RoleCreateRequest>(json!({
+                "scope_kind": "invalid",
+                "organization_id": PBT_ORG_ID,
+                "name": "Org Role"
+            }));
+            prop_assert!(invalid.is_err());
+            let parsed = match serde_json::from_value::<RoleCreateRequest>(base.clone()) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid role create rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.scope_kind, ScopeKind::Organization);
+            prop_assert!(parsed.organization_id.is_some());
+            prop_assert!(parsed.space_id.is_none());
+            prop_assert_eq!(parsed.description.as_deref(), Some("Role description"));
+            let nullable = serde_json::from_value::<RoleCreateRequest>(json!({
+                "scope_kind": "space",
+                "organization_id": PBT_ORG_ID,
+                "space_id": PBT_SPACE_ID,
+                "name": "Space Role",
+                "description": null
+            }));
+            let nullable = match nullable {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "nullable role create rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert!(nullable.description.is_none());
+            let omitted = serde_json::from_value::<RoleCreateRequest>(json!({
+                "scope_kind": "tenant",
+                "name": "Tenant Role"
+            }));
+            let omitted = match omitted {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "omitted role scope rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert!(omitted.organization_id.is_none() && omitted.space_id.is_none());
+        }
+        4 => {
+            let base = json!({"name": "Updated Role", "description": "Updated description"});
+            reject_pr2_unknown_field!(RoleUpdateRequest, base, unknown_key);
+            reject_pr2_null_field!(RoleUpdateRequest, base, "name");
+            let parsed = match serde_json::from_value::<RoleUpdateRequest>(base.clone()) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid role update rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.name.as_deref(), Some("Updated Role"));
+            prop_assert_eq!(
+                parsed.description,
+                PatchField::Value("Updated description".to_owned())
+            );
+            let mut omitted = base.clone();
+            omitted
+                .as_object_mut()
+                .map(|object| object.remove("description"));
+            let missing = match serde_json::from_value::<RoleUpdateRequest>(omitted) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "omitted role description rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(&missing.description, &PatchField::Missing);
+            let mut nulled = base;
+            nulled["description"] = Value::Null;
+            let null_value = match serde_json::from_value::<RoleUpdateRequest>(nulled) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "null role description rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(&null_value.description, &PatchField::Null);
+            prop_assert_ne!(&missing.description, &null_value.description);
+            let empty = match serde_json::from_value::<RoleUpdateRequest>(json!({})) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "empty role update rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert!(empty.name.is_none());
+            prop_assert_eq!(empty.description, PatchField::Missing);
+        }
+        5 => {
+            let base = json!({
+                "capability_id": "space.content.read",
+                "risk_level": "high",
+                "description": "Read space content"
+            });
+            reject_pr2_unknown_field!(PermissionCreateRequest, base, unknown_key);
+            for field in ["capability_id", "risk_level", "description"] {
+                reject_pr2_null_field!(PermissionCreateRequest, base, field);
+            }
+            let invalid_capability = serde_json::from_value::<PermissionCreateRequest>(json!({
+                "capability_id": "invalid",
+                "risk_level": "low",
+                "description": "Read"
+            }));
+            prop_assert!(invalid_capability.is_err());
+            let invalid_risk = serde_json::from_value::<PermissionCreateRequest>(json!({
+                "capability_id": "space.content.read",
+                "risk_level": "unknown",
+                "description": "Read"
+            }));
+            prop_assert!(invalid_risk.is_err());
+            let parsed = match serde_json::from_value::<PermissionCreateRequest>(base) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid permission create rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.capability_id.as_str(), "space.content.read");
+            prop_assert_eq!(parsed.risk_level, jixia_contracts::RiskLevel::High);
+            prop_assert_eq!(parsed.description, "Read space content");
+        }
+        6 => {
+            let base = json!({"permission_id": PBT_PERMISSION_ID});
+            reject_pr2_unknown_field!(RolePermissionBindRequest, base, unknown_key);
+            reject_pr2_null_field!(RolePermissionBindRequest, base, "permission_id");
+            let parsed = match serde_json::from_value::<RolePermissionBindRequest>(base) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid role permission bind rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.permission_id.to_external(), PBT_PERMISSION_ID);
+        }
+        7 => {
+            let base = json!({
+                "principal_id": PBT_USR_ID,
+                "role_id": PBT_ROLE_ID,
+                "scope_kind": "space",
+                "organization_id": PBT_ORG_ID,
+                "space_id": PBT_SPACE_ID
+            });
+            reject_pr2_unknown_field!(RoleAssignmentCreateRequest, base, unknown_key);
+            for field in ["principal_id", "role_id", "scope_kind"] {
+                reject_pr2_null_field!(RoleAssignmentCreateRequest, base, field);
+            }
+            let invalid_scope = serde_json::from_value::<RoleAssignmentCreateRequest>(json!({
+                "principal_id": PBT_USR_ID,
+                "role_id": PBT_ROLE_ID,
+                "scope_kind": "invalid"
+            }));
+            prop_assert!(invalid_scope.is_err());
+            let parsed = match serde_json::from_value::<RoleAssignmentCreateRequest>(base) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "valid role assignment create rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert_eq!(parsed.principal_id.to_external(), PBT_USR_ID);
+            prop_assert_eq!(parsed.role_id.to_external(), PBT_ROLE_ID);
+            prop_assert_eq!(parsed.scope_kind, ScopeKind::Space);
+            let tenant = match serde_json::from_value::<RoleAssignmentCreateRequest>(json!({
+                "principal_id": PBT_USR_ID,
+                "role_id": PBT_ROLE_ID,
+                "scope_kind": "tenant",
+                "organization_id": null,
+                "space_id": null
+            })) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return Err(TestCaseError::fail(format!(
+                        "nullable tenant assignment rejected: {error}"
+                    )))
+                }
+            };
+            prop_assert!(tenant.organization_id.is_none() && tenant.space_id.is_none());
+        }
+        _ => return Err(TestCaseError::fail("invalid PR-2 DTO index")),
+    }
+    let _ = PermissionId::parse(PBT_PERMISSION_ID);
+    let _ = RoleId::parse(PBT_ROLE_ID);
+    let _ = OrganizationId::parse(PBT_ORG_B);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_wave1_pr2_request_strict_unknown_field_and_null_rejection(
+        dto_index in 0usize..8,
+        unknown_key in "extra_[a-z0-9]{1,24}",
+        null_selector in 0usize..16,
+    ) {
+        announce("pbt_wave1_pr2_request_strict_unknown_field_and_null_rejection");
+        check_wave1_pr2_request_dto(dto_index, &unknown_key, null_selector)?;
+    }
+}
+
+const PR2_CURSOR_ENTITIES: [CursorEntity; 5] = [
+    CursorEntity::OrganizationMembership,
+    CursorEntity::SpaceMembership,
+    CursorEntity::Role,
+    CursorEntity::Permission,
+    CursorEntity::RoleAssignment,
+];
+
+proptest! {
+    #![proptest_config(pbt_config())]
+    #[test]
+    fn pbt_pr2_keyset_cursor_entity_isolation(
+        entity_index in 0usize..5,
+        bytes in proptest::array::uniform16(any::<u8>()),
+        tamper_index in 0usize..64,
+    ) {
+        announce("pbt_pr2_keyset_cursor_entity_isolation");
+        let entity = PR2_CURSOR_ENTITIES[entity_index];
+        let id = uuid_from_v7_bytes(bytes);
+        let cursor = match KeysetCursor::new(entity, id) {
+            Ok(cursor) => cursor,
+            Err(error) => return Err(TestCaseError::fail(format!("valid cursor rejected: {error}"))),
+        };
+        let encoded = cursor.encode();
+        prop_assert_eq!(KeysetCursor::decode(&encoded, entity).ok(), Some(cursor));
+        for candidate in PR2_CURSOR_ENTITIES {
+            if candidate != entity {
+                prop_assert!(KeysetCursor::decode(&encoded, candidate).is_err());
+            }
+        }
+        for candidate in CursorEntity::ALL {
+            if candidate != entity {
+                prop_assert!(KeysetCursor::decode(&encoded, candidate).is_err());
+            }
+        }
+        for entity_candidate in PR2_CURSOR_ENTITIES {
+            let cursor = match KeysetCursor::new(entity_candidate, uuid_from_v7_bytes(bytes)) {
+                Ok(cursor) => cursor,
+                Err(error) => return Err(TestCaseError::fail(format!("valid cursor rejected: {error}"))),
+            };
+            let encoded_candidate = cursor.encode();
+            prop_assert_eq!(KeysetCursor::decode(&encoded_candidate, entity_candidate).ok(), Some(cursor));
+            for other in PR2_CURSOR_ENTITIES {
+                if other != entity_candidate {
+                    prop_assert!(KeysetCursor::decode(&encoded_candidate, other).is_err());
+                }
+            }
+        }
+        let six = format!("{encoded}!");
+        prop_assert!(KeysetCursor::decode(&six, entity).is_err());
+        let index = tamper_index % encoded.len();
+        let mut tampered = encoded.into_bytes();
+        tampered[index] = b'!';
+        let tampered = match String::from_utf8(tampered) {
+            Ok(value) => value,
+            Err(_) => return Err(TestCaseError::fail("ascii tamper")),
+        };
+        prop_assert!(KeysetCursor::decode(&tampered, entity).is_err());
+        let _ = PBT_CAP;
     }
 }

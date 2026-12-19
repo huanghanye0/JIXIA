@@ -20,6 +20,17 @@ pub const EVENT_SPACE_TRANSITIONED: &str = "space.transitioned";
 pub const EVENT_SPACE_POLICY_CREATED: &str = "space_policy.created";
 pub const EVENT_SPACE_POLICY_UPDATED: &str = "space_policy.updated";
 pub const EVENT_SPACE_CONFIGURATION_UPDATED: &str = "space_configuration.updated";
+pub const EVENT_ORGANIZATION_MEMBERSHIP_CREATED: &str = "organization_membership.created";
+pub const EVENT_ORGANIZATION_MEMBERSHIP_UPDATED: &str = "organization_membership.updated";
+pub const EVENT_ORGANIZATION_MEMBERSHIP_TRANSITIONED: &str = "organization_membership.transitioned";
+pub const EVENT_SPACE_MEMBERSHIP_CREATED: &str = "space_membership.created";
+pub const EVENT_SPACE_MEMBERSHIP_TRANSITIONED: &str = "space_membership.transitioned";
+pub const EVENT_ROLE_CREATED: &str = "role.created";
+pub const EVENT_ROLE_UPDATED: &str = "role.updated";
+pub const EVENT_PERMISSION_CREATED: &str = "permission.created";
+pub const EVENT_ROLE_PERMISSION_CREATED: &str = "role_permission.created";
+pub const EVENT_ROLE_PERMISSION_DELETED: &str = "role_permission.deleted";
+pub const EVENT_ROLE_ASSIGNMENT_CREATED: &str = "role_assignment.created";
 
 pub struct AllowedWrite<D: fmt::Display> {
     pub event_type: &'static str,

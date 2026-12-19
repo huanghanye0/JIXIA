@@ -1,7 +1,11 @@
 pub mod auth;
 pub mod credentials;
+pub mod memberships;
 pub mod organizations;
+pub mod permissions;
 pub mod principals;
+pub mod role_assignments;
+pub mod roles;
 pub mod spaces;
 pub mod system;
 pub mod tenant;

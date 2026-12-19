@@ -426,7 +426,7 @@ impl<'de> Deserialize<'de> for SpaceConfiguration {
     }
 }
 
-fn validate_scope_fields(
+pub fn validate_scope_fields(
     scope_kind: ScopeKind,
     organization_id: Option<OrganizationId>,
     space_id: Option<SpaceId>,

@@ -10,6 +10,11 @@ pub const REASON_ORG_ACTIVE_MEMBER_REQUIRED: &str = "authz.organization_active_m
 pub const REASON_ORG_MANAGER_REQUIRED: &str = "authz.organization_manager_required";
 pub const REASON_SELF_OR_TENANT_ADMIN_REQUIRED: &str = "authz.self_or_tenant_admin_required";
 pub const REASON_SPACE_NOT_VISIBLE: &str = "authz.space_not_visible";
+pub const REASON_TENANT_ADMIN_OR_ORG_ACTIVE_MEMBER_REQUIRED: &str =
+    "authz.tenant_admin_or_organization_active_member_required";
+pub const REASON_TENANT_ADMIN_OR_ORG_MANAGER_REQUIRED: &str =
+    "authz.tenant_admin_or_organization_manager_required";
+pub const REASON_MEMBERSHIP_TRANSITION_FORBIDDEN: &str = "authz.membership_transition_forbidden";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardDecision {
@@ -130,6 +135,40 @@ impl Wave1Guard {
         } else {
             Ok(GuardDecision::Denied {
                 reason_code: REASON_ORG_MANAGER_REQUIRED,
+            })
+        }
+    }
+
+    pub async fn require_tenant_admin_or_org_active_member(
+        conn: &mut sqlx::PgConnection,
+        tenant_id: TenantId,
+        organization_id: OrganizationId,
+        actor: PrincipalId,
+    ) -> Result<GuardDecision, KernelError> {
+        if Self::is_tenant_admin(conn, tenant_id, actor).await?
+            || Self::is_org_active_member(conn, tenant_id, organization_id, actor).await?
+        {
+            Ok(GuardDecision::Allowed)
+        } else {
+            Ok(GuardDecision::Denied {
+                reason_code: REASON_TENANT_ADMIN_OR_ORG_ACTIVE_MEMBER_REQUIRED,
+            })
+        }
+    }
+
+    pub async fn require_tenant_admin_or_org_manager(
+        conn: &mut sqlx::PgConnection,
+        tenant_id: TenantId,
+        organization_id: OrganizationId,
+        actor: PrincipalId,
+    ) -> Result<GuardDecision, KernelError> {
+        if Self::is_tenant_admin(conn, tenant_id, actor).await?
+            || Self::is_org_manager(conn, tenant_id, organization_id, actor).await?
+        {
+            Ok(GuardDecision::Allowed)
+        } else {
+            Ok(GuardDecision::Denied {
+                reason_code: REASON_TENANT_ADMIN_OR_ORG_MANAGER_REQUIRED,
             })
         }
     }

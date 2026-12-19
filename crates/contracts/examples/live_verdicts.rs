@@ -1,6 +1,7 @@
 use jixia_contracts::{
-    AuthSessionResponse, Credential, ListResponse, Organization, Principal, Problem, Space,
-    SpaceConfiguration, SpacePolicy, SystemTenantCreateResponse, Tenant,
+    AuthSessionResponse, Credential, ListResponse, Organization, OrganizationMembership,
+    Permission, Principal, PrincipalRoleAssignment, Problem, Role, Space, SpaceConfiguration,
+    SpaceMembership, SpacePolicy, SystemTenantCreateResponse, Tenant,
 };
 use serde_json::Value;
 use std::error::Error;
@@ -18,8 +19,17 @@ fn validate(schema: &str, value: &Value) -> Result<bool, String> {
         "organization" => Ok(serde_json::from_value::<Organization>(value.clone()).is_ok()),
         "principal" => Ok(serde_json::from_value::<Principal>(value.clone()).is_ok()),
         "credential" => Ok(serde_json::from_value::<Credential>(value.clone()).is_ok()),
+        "organization-membership" => {
+            Ok(serde_json::from_value::<OrganizationMembership>(value.clone()).is_ok())
+        }
         "space" => Ok(serde_json::from_value::<Space>(value.clone()).is_ok()),
+        "space-membership" => Ok(serde_json::from_value::<SpaceMembership>(value.clone()).is_ok()),
         "space-policy" => Ok(serde_json::from_value::<SpacePolicy>(value.clone()).is_ok()),
+        "role" => Ok(serde_json::from_value::<Role>(value.clone()).is_ok()),
+        "permission" => Ok(serde_json::from_value::<Permission>(value.clone()).is_ok()),
+        "principal-role-assignment" => {
+            Ok(serde_json::from_value::<PrincipalRoleAssignment>(value.clone()).is_ok())
+        }
         "space-configuration" => {
             Ok(serde_json::from_value::<SpaceConfiguration>(value.clone()).is_ok())
         }
@@ -32,10 +42,25 @@ fn validate(schema: &str, value: &Value) -> Result<bool, String> {
         "credential-list" => {
             Ok(serde_json::from_value::<ListResponse<Credential>>(value.clone()).is_ok())
         }
+        "organization-membership-list" => Ok(serde_json::from_value::<
+            ListResponse<OrganizationMembership>,
+        >(value.clone())
+        .is_ok()),
         "space-list" => Ok(serde_json::from_value::<ListResponse<Space>>(value.clone()).is_ok()),
+        "space-membership-list" => {
+            Ok(serde_json::from_value::<ListResponse<SpaceMembership>>(value.clone()).is_ok())
+        }
         "space-policy-list" => {
             Ok(serde_json::from_value::<ListResponse<SpacePolicy>>(value.clone()).is_ok())
         }
+        "role-list" => Ok(serde_json::from_value::<ListResponse<Role>>(value.clone()).is_ok()),
+        "permission-list" => {
+            Ok(serde_json::from_value::<ListResponse<Permission>>(value.clone()).is_ok())
+        }
+        "principal-role-assignment-list" => Ok(serde_json::from_value::<
+            ListResponse<PrincipalRoleAssignment>,
+        >(value.clone())
+        .is_ok()),
         "problem" => Ok(serde_json::from_value::<Problem>(value.clone()).is_ok()),
         other => Err(format!("unsupported live differential schema: {other}")),
     }

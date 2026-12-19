@@ -1,4 +1,4 @@
-use jixia_contracts::{OrganizationId, PrincipalId, TenantId};
+use jixia_contracts::{OrganizationId, PermissionId, PrincipalId, RoleId, SpaceId, TenantId};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, Connection};
 use std::error::Error;
@@ -489,6 +489,99 @@ async fn run(
             if outbox_count != expected_count || audit_count != expected_count {
                 return Err(format!(
                     "event count mismatch for {event_type} {entity_id}: outbox={outbox_count} audit={audit_count} expected={expected_count}"
+                )
+                .into());
+            }
+        }
+        ["verify-organization-membership-row-count", tenant, organization, principal, expected] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let organization_id = OrganizationId::parse(organization)?;
+            let principal_id = PrincipalId::parse(principal)?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.organization_memberships WHERE tenant_id=$1 AND organization_id=$2 AND principal_id=$3",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(organization_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if count != expected.parse::<i64>()? {
+                return Err(format!(
+                    "organization membership row count mismatch: found {count} expected {expected}"
+                )
+                .into());
+            }
+        }
+        ["verify-space-membership-row-count", tenant, space, principal, expected] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let space_id = SpaceId::parse(space)?;
+            let principal_id = PrincipalId::parse(principal)?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.space_memberships WHERE tenant_id=$1 AND space_id=$2 AND principal_id=$3",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if count != expected.parse::<i64>()? {
+                return Err(format!(
+                    "space membership row count mismatch: found {count} expected {expected}"
+                )
+                .into());
+            }
+        }
+        ["verify-role-permission-row-count", tenant, role, permission, expected] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let role_id = RoleId::parse(role)?;
+            let permission_id = PermissionId::parse(permission)?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.role_permissions WHERE tenant_id=$1 AND role_id=$2 AND permission_id=$3",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(role_id.as_uuid())
+            .bind(permission_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            if count != expected.parse::<i64>()? {
+                return Err(format!(
+                    "role permission row count mismatch: found {count} expected {expected}"
+                )
+                .into());
+            }
+        }
+        ["verify-role-assignment-row-count", tenant, principal, role, scope_kind, organization, space, expected] =>
+        {
+            let tenant_id = TenantId::parse(tenant)?;
+            let principal_id = PrincipalId::parse(principal)?;
+            let role_id = RoleId::parse(role)?;
+            if !matches!(*scope_kind, "tenant" | "organization" | "space") {
+                return Err("invalid role assignment scope kind".into());
+            }
+            let organization_uuid = if *organization == "-" {
+                None
+            } else {
+                Some(OrganizationId::parse(organization)?.as_uuid())
+            };
+            let space_uuid = if *space == "-" {
+                None
+            } else {
+                Some(SpaceId::parse(space)?.as_uuid())
+            };
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.principal_role_assignments WHERE tenant_id=$1 AND principal_id=$2 AND role_id=$3 AND scope_kind=$4 AND organization_id IS NOT DISTINCT FROM $5 AND space_id IS NOT DISTINCT FROM $6",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(principal_id.as_uuid())
+            .bind(role_id.as_uuid())
+            .bind(*scope_kind)
+            .bind(organization_uuid)
+            .bind(space_uuid)
+            .fetch_one(&mut *connection)
+            .await?;
+            if count != expected.parse::<i64>()? {
+                return Err(format!(
+                    "role assignment row count mismatch: found {count} expected {expected}"
                 )
                 .into());
             }
