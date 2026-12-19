@@ -304,6 +304,43 @@ fn fixture_deadlock_count() -> TestResult<i64> {
     Ok(value.parse::<i64>()?)
 }
 
+fn fixture_audit_count(tenant: &str, actor: &str, action: &str, decision: &str) -> TestResult<i64> {
+    let _guard = match FIXTURE_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let output = Command::new("cargo")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .args([
+            "run",
+            "--quiet",
+            "-p",
+            "jixia-kernel",
+            "--example",
+            "wave0_fixture",
+            "--",
+            "audit-decision-count",
+            tenant,
+            actor,
+            action,
+            decision,
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "audit-decision-count fixture failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("AUDIT_DECISION_COUNT="))
+        .ok_or("missing AUDIT_DECISION_COUNT output")?;
+    Ok(value.parse::<i64>()?)
+}
+
 fn system_auth() -> String {
     format!(
         "Bearer {}",
@@ -3833,5 +3870,451 @@ fn run_pr2_debug_canary() -> TestResult<()> {
             "debug server logs leaked an access token"
         );
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave1_pr2_b1_self_transition_idempotency_guard_regression() {
+    if !configured() {
+        return;
+    }
+    let server = start_server().await.expect("start live HTTP server");
+    let addr = server.addr;
+    let outcome = run_b1_self_transition_regression(addr).await;
+    server.stop().await;
+    if let Err(error) = outcome {
+        panic!("wave1 PR2 B1 self transition regression failed: {error}");
+    }
+}
+
+async fn run_b1_self_transition_regression(addr: SocketAddr) -> TestResult<()> {
+    let tag = unique("b1");
+    let (tenant, _) = create_tenant_session(addr, &tag).await?;
+    let tenant_external = tenant.tenant_id.to_external();
+    let admin = tenant.token.clone();
+    enable_registration(addr, &admin).await?;
+    let self_user = register_user(addr, &tenant.slug, "b1-self").await?;
+    let positive_user = register_user(addr, &tenant.slug, "b1-positive").await?;
+    let outsider_user = register_user(addr, &tenant.slug, "b1-outsider").await?;
+    let self_token = self_user.access_token.clone();
+    let positive_token = positive_user.access_token.clone();
+    let outsider_token = outsider_user.access_token.clone();
+    let self_external = self_user.principal.id.to_external();
+    let positive_external = positive_user.principal.id.to_external();
+    let outsider_external = outsider_user.principal.id.to_external();
+    let org = create_org(addr, &admin, "b1-org").await?;
+    let org_external = org.id.to_external();
+    let space = create_space(addr, &admin, org.id, "b1-space", "private").await?;
+    let space_external = space.id.to_external();
+
+    let org_warmup_principal = create_principal(addr, &admin, "agent", "B1 Org Warmup").await?;
+    let org_warmup_invite = invite_org_member(
+        addr,
+        &admin,
+        &org_external,
+        &org_warmup_principal.id.to_external(),
+        "member",
+        Some(&ascii_key("pr2-b1-org-warmup-invite")),
+    )
+    .await?;
+    org_warmup_invite.assert_status(201);
+    let org_warmup_membership: OrganizationMembership = org_warmup_invite.parse();
+    let admin_org_key = ascii_key("pr2-b1-admin-org-key");
+    transition_membership(
+        addr,
+        &admin,
+        &format!(
+            "/api/v1/organizations/{org_external}/memberships/{}/transitions",
+            org_warmup_membership.id.to_external()
+        ),
+        "active",
+        Some(&admin_org_key),
+    )
+    .await?
+    .assert_status(200);
+
+    let self_org_invite = invite_org_member(
+        addr,
+        &admin,
+        &org_external,
+        &self_external,
+        "member",
+        Some(&ascii_key("pr2-b1-self-org-invite")),
+    )
+    .await?;
+    self_org_invite.assert_status(201);
+    let self_org_membership: OrganizationMembership = self_org_invite.parse();
+    let self_org_path = format!(
+        "/api/v1/organizations/{org_external}/memberships/{}/transitions",
+        self_org_membership.id.to_external()
+    );
+    let org_action = "organization_membership.transition";
+
+    let before = fixture_audit_count(&tenant_external, &self_external, org_action, "deny")?;
+    let org_revoked_attack = transition_membership(
+        addr,
+        &self_token,
+        &self_org_path,
+        "revoked",
+        Some(&admin_org_key),
+    )
+    .await?;
+    org_revoked_attack.assert_problem(403, ErrorCode::Forbidden);
+    let after = fixture_audit_count(&tenant_external, &self_external, org_action, "deny")?;
+    assert_eq!(after - before, 1, "org self revoked deny audit delta");
+
+    let before = fixture_audit_count(&tenant_external, &self_external, org_action, "deny")?;
+    let org_suspended_attack = transition_membership(
+        addr,
+        &self_token,
+        &self_org_path,
+        "suspended",
+        Some(&admin_org_key),
+    )
+    .await?;
+    org_suspended_attack.assert_problem(403, ErrorCode::Forbidden);
+    let after = fixture_audit_count(&tenant_external, &self_external, org_action, "deny")?;
+    assert_eq!(after - before, 1, "org self suspended deny audit delta");
+
+    let before = fixture_audit_count(&tenant_external, &self_external, org_action, "deny")?;
+    let org_outsider_attack = transition_membership(
+        addr,
+        &outsider_token,
+        &self_org_path,
+        "revoked",
+        Some(&admin_org_key),
+    )
+    .await?;
+    org_outsider_attack.assert_problem(403, ErrorCode::Forbidden);
+    let after = fixture_audit_count(&tenant_external, &self_external, org_action, "deny")?;
+    assert_eq!(
+        after - before,
+        0,
+        "org outsider deny audit must use outsider actor"
+    );
+    let outsider_deny =
+        fixture_audit_count(&tenant_external, &outsider_external, org_action, "deny")?;
+    assert_eq!(outsider_deny, 1, "org outsider deny audit delta");
+
+    transition_membership(addr, &admin, &self_org_path, "active", None)
+        .await?
+        .assert_status(200);
+    transition_membership(addr, &admin, &self_org_path, "suspended", None)
+        .await?
+        .assert_status(200);
+    let before = fixture_audit_count(&tenant_external, &self_external, org_action, "deny")?;
+    let org_suspended_active_attack = transition_membership(
+        addr,
+        &self_token,
+        &self_org_path,
+        "active",
+        Some(&admin_org_key),
+    )
+    .await?;
+    org_suspended_active_attack.assert_problem(403, ErrorCode::Forbidden);
+    let after = fixture_audit_count(&tenant_external, &self_external, org_action, "deny")?;
+    assert_eq!(
+        after - before,
+        1,
+        "org self suspended-active deny audit delta"
+    );
+
+    let positive_org_invite = invite_org_member(
+        addr,
+        &admin,
+        &org_external,
+        &positive_external,
+        "member",
+        Some(&ascii_key("pr2-b1-positive-org-invite")),
+    )
+    .await?;
+    positive_org_invite.assert_status(201);
+    let positive_org_membership: OrganizationMembership = positive_org_invite.parse();
+    let positive_org_path = format!(
+        "/api/v1/organizations/{org_external}/memberships/{}/transitions",
+        positive_org_membership.id.to_external()
+    );
+    let positive_accept_key = ascii_key("pr2-b1-positive-org-accept");
+    transition_membership(
+        addr,
+        &positive_token,
+        &positive_org_path,
+        "active",
+        Some(&positive_accept_key),
+    )
+    .await?
+    .assert_status(200);
+    let positive_accept_replay = transition_membership(
+        addr,
+        &positive_token,
+        &positive_org_path,
+        "active",
+        Some(&positive_accept_key),
+    )
+    .await?;
+    positive_accept_replay.assert_status(200);
+    assert_eq!(
+        positive_accept_replay
+            .parse::<OrganizationMembership>()
+            .status,
+        jixia_contracts::MembershipStatus::Active
+    );
+    let positive_leave_key = ascii_key("pr2-b1-positive-org-leave");
+    transition_membership(
+        addr,
+        &positive_token,
+        &positive_org_path,
+        "left",
+        Some(&positive_leave_key),
+    )
+    .await?
+    .assert_status(200);
+    let positive_leave_replay = transition_membership(
+        addr,
+        &positive_token,
+        &positive_org_path,
+        "left",
+        Some(&positive_leave_key),
+    )
+    .await?;
+    positive_leave_replay.assert_status(200);
+    assert_eq!(
+        positive_leave_replay
+            .parse::<OrganizationMembership>()
+            .status,
+        jixia_contracts::MembershipStatus::Left
+    );
+
+    let space_warmup_principal = create_principal(addr, &admin, "agent", "B1 Space Warmup").await?;
+    let space_warmup_invite = invite_space_member(
+        addr,
+        &admin,
+        &space_external,
+        &space_warmup_principal.id.to_external(),
+        Some(&ascii_key("pr2-b1-space-warmup-invite")),
+    )
+    .await?;
+    space_warmup_invite.assert_status(201);
+    let space_warmup_membership: SpaceMembership = space_warmup_invite.parse();
+    let admin_space_key = ascii_key("pr2-b1-admin-space-key");
+    transition_membership(
+        addr,
+        &admin,
+        &format!(
+            "/api/v1/spaces/{space_external}/memberships/{}/transitions",
+            space_warmup_membership.id.to_external()
+        ),
+        "active",
+        Some(&admin_space_key),
+    )
+    .await?
+    .assert_status(200);
+
+    let self_space_invite = invite_space_member(
+        addr,
+        &admin,
+        &space_external,
+        &self_external,
+        Some(&ascii_key("pr2-b1-self-space-invite")),
+    )
+    .await?;
+    self_space_invite.assert_status(201);
+    let self_space_membership: SpaceMembership = self_space_invite.parse();
+    let self_space_path = format!(
+        "/api/v1/spaces/{space_external}/memberships/{}/transitions",
+        self_space_membership.id.to_external()
+    );
+    let space_action = "space_membership.transition";
+
+    let before = fixture_audit_count(&tenant_external, &self_external, space_action, "deny")?;
+    let space_revoked_attack = transition_membership(
+        addr,
+        &self_token,
+        &self_space_path,
+        "revoked",
+        Some(&admin_space_key),
+    )
+    .await?;
+    space_revoked_attack.assert_problem(403, ErrorCode::Forbidden);
+    let after = fixture_audit_count(&tenant_external, &self_external, space_action, "deny")?;
+    assert_eq!(after - before, 1, "space self revoked deny audit delta");
+
+    let before = fixture_audit_count(&tenant_external, &self_external, space_action, "deny")?;
+    let space_suspended_attack = transition_membership(
+        addr,
+        &self_token,
+        &self_space_path,
+        "suspended",
+        Some(&admin_space_key),
+    )
+    .await?;
+    space_suspended_attack.assert_problem(403, ErrorCode::Forbidden);
+    let after = fixture_audit_count(&tenant_external, &self_external, space_action, "deny")?;
+    assert_eq!(after - before, 1, "space self suspended deny audit delta");
+
+    transition_membership(addr, &admin, &self_space_path, "active", None)
+        .await?
+        .assert_status(200);
+    transition_membership(addr, &admin, &self_space_path, "suspended", None)
+        .await?
+        .assert_status(200);
+    let before = fixture_audit_count(&tenant_external, &self_external, space_action, "deny")?;
+    let space_suspended_active_attack = transition_membership(
+        addr,
+        &self_token,
+        &self_space_path,
+        "active",
+        Some(&admin_space_key),
+    )
+    .await?;
+    space_suspended_active_attack.assert_problem(403, ErrorCode::Forbidden);
+    let after = fixture_audit_count(&tenant_external, &self_external, space_action, "deny")?;
+    assert_eq!(
+        after - before,
+        1,
+        "space self suspended-active deny audit delta"
+    );
+
+    let positive_space_invite = invite_space_member(
+        addr,
+        &admin,
+        &space_external,
+        &positive_external,
+        Some(&ascii_key("pr2-b1-positive-space-invite")),
+    )
+    .await?;
+    positive_space_invite.assert_status(201);
+    let positive_space_membership: SpaceMembership = positive_space_invite.parse();
+    let positive_space_path = format!(
+        "/api/v1/spaces/{space_external}/memberships/{}/transitions",
+        positive_space_membership.id.to_external()
+    );
+    let positive_space_accept_key = ascii_key("pr2-b1-positive-space-accept");
+    transition_membership(
+        addr,
+        &positive_token,
+        &positive_space_path,
+        "active",
+        Some(&positive_space_accept_key),
+    )
+    .await?
+    .assert_status(200);
+    let positive_space_accept_replay = transition_membership(
+        addr,
+        &positive_token,
+        &positive_space_path,
+        "active",
+        Some(&positive_space_accept_key),
+    )
+    .await?;
+    positive_space_accept_replay.assert_status(200);
+    assert_eq!(
+        positive_space_accept_replay
+            .parse::<SpaceMembership>()
+            .status,
+        jixia_contracts::MembershipStatus::Active
+    );
+    let positive_space_leave_key = ascii_key("pr2-b1-positive-space-leave");
+    transition_membership(
+        addr,
+        &positive_token,
+        &positive_space_path,
+        "left",
+        Some(&positive_space_leave_key),
+    )
+    .await?
+    .assert_status(200);
+    let positive_space_leave_replay = transition_membership(
+        addr,
+        &positive_token,
+        &positive_space_path,
+        "left",
+        Some(&positive_space_leave_key),
+    )
+    .await?;
+    positive_space_leave_replay.assert_status(200);
+    assert_eq!(
+        positive_space_leave_replay
+            .parse::<SpaceMembership>()
+            .status,
+        jixia_contracts::MembershipStatus::Left
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave1_pr2_deleted_space_role_assignment_returns_not_found() {
+    if !configured() {
+        return;
+    }
+    let server = start_server().await.expect("start live HTTP server");
+    let addr = server.addr;
+    let outcome = run_deleted_space_role_assignment_regression(addr).await;
+    server.stop().await;
+    if let Err(error) = outcome {
+        panic!("wave1 PR2 deleted space role assignment regression failed: {error}");
+    }
+}
+
+async fn run_deleted_space_role_assignment_regression(addr: SocketAddr) -> TestResult<()> {
+    let tag = unique("dra");
+    let (tenant, _) = create_tenant_session(addr, &tag).await?;
+    let admin = tenant.token.clone();
+    let org = create_org(addr, &admin, "dra").await?;
+    let org_external = org.id.to_external();
+    let space = create_space(addr, &admin, org.id, "dra", "private").await?;
+    let space_external = space.id.to_external();
+    let principal = create_principal(addr, &admin, "agent", "Deleted Space Role Target").await?;
+    let principal_external = principal.id.to_external();
+    let role_response = create_role(
+        addr,
+        &admin,
+        &json!({
+            "scope_kind": "space",
+            "organization_id": org_external,
+            "space_id": space_external,
+            "name": "deleted_space_role"
+        }),
+        Some(&ascii_key("pr2-deleted-role-create")),
+    )
+    .await?;
+    role_response.assert_status(201);
+    let role: Role = role_response.parse();
+    let role_external = role.id.to_external();
+    request(
+        addr,
+        "POST",
+        &format!("/api/v1/spaces/{space_external}/transitions"),
+        Some(&admin),
+        Some(&ascii_key("pr2-deleted-space-delete")),
+        Some(&json!({"to_status": "deleted"})),
+    )
+    .await?
+    .assert_status(200);
+    create_assignment(
+        addr,
+        &admin,
+        &json!({
+            "principal_id": principal_external,
+            "role_id": role_external,
+            "scope_kind": "organization",
+            "organization_id": org_external
+        }),
+        Some(&ascii_key("pr2-deleted-role-assign-org")),
+    )
+    .await?
+    .assert_problem(404, ErrorCode::NotFound);
+    create_assignment(
+        addr,
+        &admin,
+        &json!({
+            "principal_id": principal_external,
+            "role_id": role_external,
+            "scope_kind": "tenant"
+        }),
+        Some(&ascii_key("pr2-deleted-role-assign-tenant")),
+    )
+    .await?
+    .assert_problem(404, ErrorCode::NotFound);
     Ok(())
 }

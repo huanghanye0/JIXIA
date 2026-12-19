@@ -18,7 +18,7 @@ use crate::{DbPools, KernelError};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
     CursorEntity, EntityType, ErrorCode, EventOperation, KeysetCursor, ListResponse, MemberRole,
-    MembershipId, OrganizationId, OrganizationKind, OrganizationMembership,
+    MembershipId, MembershipStatus, OrganizationId, OrganizationKind, OrganizationMembership,
     OrganizationMembershipCreateRequest, OrganizationMembershipUpdateRequest, OrganizationStatus,
     PageLimit, PrincipalId, PrincipalStatus, SpaceId, SpaceMembership,
     SpaceMembershipCreateRequest, SpaceStatus, StateTransitionRequest, TenantId, UtcTimestamp,
@@ -65,6 +65,38 @@ fn invalid_transition(detail: &'static str) -> KernelError {
         code: ErrorCode::InvalidStateTransition,
         detail,
     }
+}
+
+fn self_transition_denied_before_replay(
+    from_status: MembershipStatus,
+    to_status: MembershipStatus,
+    is_self: bool,
+) -> bool {
+    !is_self
+        || !matches!(to_status, MembershipStatus::Active | MembershipStatus::Left)
+        || (to_status == MembershipStatus::Left && from_status == MembershipStatus::Invited)
+}
+
+async fn deny_membership_transition(
+    pools: &DbPools,
+    tx: crate::PgTenantTx<'_>,
+    actor: PrincipalId,
+    action: &'static str,
+    resource_kind: &'static str,
+    membership_id: MembershipId,
+) -> Result<KernelError, KernelError> {
+    deny_request(
+        pools,
+        tx,
+        actor,
+        DeniedContext {
+            action,
+            resource_kind,
+            resource_id: Some(membership_id.as_uuid()),
+            reason_code: REASON_MEMBERSHIP_TRANSITION_FORBIDDEN,
+        },
+    )
+    .await
 }
 
 fn principal_id_from_row(
@@ -574,33 +606,68 @@ pub async fn transition_organization_membership(
     let is_org_manager =
         Wave1Guard::is_org_manager(tx.executor(), tenant_id, organization.id, actor).await?;
     let is_self = actor == existing.principal_id;
-    if !is_admin && !is_org_manager && !is_self {
-        return Err(deny_request(
+    let is_personal_owner = organization.organization_kind == OrganizationKind::Personal
+        && organization.owner_principal_id == Some(existing.principal_id);
+    if !is_admin
+        && !is_org_manager
+        && self_transition_denied_before_replay(existing.status, to_status, is_self)
+    {
+        return Err(deny_membership_transition(
             pools,
             tx,
             actor,
-            DeniedContext {
-                action: "organization_membership.transition",
-                resource_kind: "organization_membership",
-                resource_id: Some(existing.id.as_uuid()),
-                reason_code: REASON_MEMBERSHIP_TRANSITION_FORBIDDEN,
-            },
+            "organization_membership.transition",
+            "organization_membership",
+            existing.id,
         )
         .await?);
     }
     let scope = IdempotencyScope::Tenant(tenant_id);
-    if let Some(body) = replay(
+    match replay(
         tx.executor(),
         &scope,
         IdempotencyMethod::Post,
         ROUTE_ORGANIZATION_MEMBERSHIP_TRANSITIONS,
         idempotency.as_ref(),
     )
-    .await?
+    .await
     {
-        let membership: OrganizationMembership = decode(body)?;
-        tx.commit().await?;
-        return Ok(membership);
+        Ok(Some(body)) => {
+            let membership: OrganizationMembership = decode(body)?;
+            tx.commit().await?;
+            return Ok(membership);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            if !is_admin
+                && !is_org_manager
+                && matches!(
+                    &error,
+                    KernelError::Request { code, .. } if *code == ErrorCode::IdempotencyKeyConflict
+                )
+            {
+                let actor_check = validate_membership_transition_actor(
+                    existing.status,
+                    to_status,
+                    false,
+                    false,
+                    true,
+                    is_personal_owner,
+                );
+                if matches!(actor_check, Err(MembershipTransitionError::Forbidden)) {
+                    return Err(deny_membership_transition(
+                        pools,
+                        tx,
+                        actor,
+                        "organization_membership.transition",
+                        "organization_membership",
+                        existing.id,
+                    )
+                    .await?);
+                }
+            }
+            return Err(error);
+        }
     }
     let locked_principal =
         lock_principal_for_share(tx.executor(), tenant_id, existing.principal_id).await?;
@@ -618,8 +685,6 @@ pub async fn transition_organization_membership(
     )
     .await?
     .ok_or_else(|| not_found("organization membership not found"))?;
-    let is_personal_owner = organization.organization_kind == OrganizationKind::Personal
-        && organization.owner_principal_id == Some(locked.principal_id);
     match validate_membership_transition_actor(
         locked.status,
         to_status,
@@ -630,16 +695,13 @@ pub async fn transition_organization_membership(
     ) {
         Ok(()) => {}
         Err(MembershipTransitionError::Forbidden) => {
-            return Err(deny_request(
+            return Err(deny_membership_transition(
                 pools,
                 tx,
                 actor,
-                DeniedContext {
-                    action: "organization_membership.transition",
-                    resource_kind: "organization_membership",
-                    resource_id: Some(locked.id.as_uuid()),
-                    reason_code: REASON_MEMBERSHIP_TRANSITION_FORBIDDEN,
-                },
+                "organization_membership.transition",
+                "organization_membership",
+                locked.id,
             )
             .await?);
         }
@@ -942,33 +1004,66 @@ pub async fn transition_space_membership(
     let is_org_manager =
         Wave1Guard::is_org_manager(tx.executor(), tenant_id, space.organization_id, actor).await?;
     let is_self = actor == existing.principal_id;
-    if !is_admin && !is_org_manager && !is_self {
-        return Err(deny_request(
+    if !is_admin
+        && !is_org_manager
+        && self_transition_denied_before_replay(existing.status, to_status, is_self)
+    {
+        return Err(deny_membership_transition(
             pools,
             tx,
             actor,
-            DeniedContext {
-                action: "space_membership.transition",
-                resource_kind: "space_membership",
-                resource_id: Some(existing.id.as_uuid()),
-                reason_code: REASON_MEMBERSHIP_TRANSITION_FORBIDDEN,
-            },
+            "space_membership.transition",
+            "space_membership",
+            existing.id,
         )
         .await?);
     }
     let scope = IdempotencyScope::Tenant(tenant_id);
-    if let Some(body) = replay(
+    match replay(
         tx.executor(),
         &scope,
         IdempotencyMethod::Post,
         ROUTE_SPACE_MEMBERSHIP_TRANSITIONS,
         idempotency.as_ref(),
     )
-    .await?
+    .await
     {
-        let membership: SpaceMembership = decode(body)?;
-        tx.commit().await?;
-        return Ok(membership);
+        Ok(Some(body)) => {
+            let membership: SpaceMembership = decode(body)?;
+            tx.commit().await?;
+            return Ok(membership);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            if !is_admin
+                && !is_org_manager
+                && matches!(
+                    &error,
+                    KernelError::Request { code, .. } if *code == ErrorCode::IdempotencyKeyConflict
+                )
+            {
+                let actor_check = validate_membership_transition_actor(
+                    existing.status,
+                    to_status,
+                    false,
+                    false,
+                    true,
+                    false,
+                );
+                if matches!(actor_check, Err(MembershipTransitionError::Forbidden)) {
+                    return Err(deny_membership_transition(
+                        pools,
+                        tx,
+                        actor,
+                        "space_membership.transition",
+                        "space_membership",
+                        existing.id,
+                    )
+                    .await?);
+                }
+            }
+            return Err(error);
+        }
     }
     let locked_principal =
         lock_principal_for_share(tx.executor(), tenant_id, existing.principal_id).await?;
@@ -998,16 +1093,13 @@ pub async fn transition_space_membership(
     ) {
         Ok(()) => {}
         Err(MembershipTransitionError::Forbidden) => {
-            return Err(deny_request(
+            return Err(deny_membership_transition(
                 pools,
                 tx,
                 actor,
-                DeniedContext {
-                    action: "space_membership.transition",
-                    resource_kind: "space_membership",
-                    resource_id: Some(locked.id.as_uuid()),
-                    reason_code: REASON_MEMBERSHIP_TRANSITION_FORBIDDEN,
-                },
+                "space_membership.transition",
+                "space_membership",
+                locked.id,
             )
             .await?);
         }

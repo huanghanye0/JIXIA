@@ -586,6 +586,23 @@ async fn run(
                 .into());
             }
         }
+        ["audit-decision-count", tenant, actor, action, decision] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let actor_id = PrincipalId::parse(actor)?;
+            if !matches!(*decision, "allow" | "deny" | "require_approval") {
+                return Err("invalid audit decision".into());
+            }
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.audit_logs WHERE tenant_id=$1 AND actor_principal_id=$2 AND action=$3 AND decision=$4",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(actor_id.as_uuid())
+            .bind(*action)
+            .bind(*decision)
+            .fetch_one(&mut *connection)
+            .await?;
+            println!("AUDIT_DECISION_COUNT={count}");
+        }
         ["deadlock-count"] => {
             let deadlocks: i64 = sqlx::query_scalar(
                 "SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()",

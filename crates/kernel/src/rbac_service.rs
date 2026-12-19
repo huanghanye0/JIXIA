@@ -1316,6 +1316,20 @@ pub async fn create_role_assignment(
             return Err(validation_failed("space does not belong to organization"));
         }
     }
+    let probed_role = find_role(tx.executor(), tenant_id, request.role_id).await?;
+    if let Some(probed_role) = &probed_role {
+        if probed_role.scope_kind == ScopeKind::Space {
+            let role_space_id = probed_role.space_id.ok_or(KernelError::Crypto)?;
+            if Some(role_space_id) != request.space_id {
+                let role_space = lock_space_for_share(tx.executor(), tenant_id, role_space_id)
+                    .await?
+                    .ok_or_else(|| not_found("role not found"))?;
+                if role_space.status == SpaceStatus::Deleted {
+                    return Err(not_found("role not found"));
+                }
+            }
+        }
+    }
     let locked_role = lock_role_for_share(tx.executor(), tenant_id, request.role_id)
         .await?
         .ok_or_else(|| not_found("role not found"))?;
