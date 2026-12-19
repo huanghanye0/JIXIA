@@ -1,7 +1,8 @@
 use jixia_contracts::{
-    AuthSessionResponse, Credential, ListResponse, Organization, OrganizationMembership,
-    Permission, Principal, PrincipalRoleAssignment, Problem, Role, Space, SpaceConfiguration,
-    SpaceMembership, SpacePolicy, SystemTenantCreateResponse, Tenant,
+    AuditLog, AuthSessionResponse, AuthzDecisionResponse, Credential, DelegationGrant,
+    ListResponse, Organization, OrganizationMembership, Permission, Principal,
+    PrincipalRoleAssignment, Problem, Resource, Role, Space, SpaceConfiguration, SpaceMembership,
+    SpacePolicy, SystemTenantCreateResponse, Tenant,
 };
 use serde_json::Value;
 use std::error::Error;
@@ -61,6 +62,21 @@ fn validate(schema: &str, value: &Value) -> Result<bool, String> {
             ListResponse<PrincipalRoleAssignment>,
         >(value.clone())
         .is_ok()),
+        "delegation-grant" => Ok(serde_json::from_value::<DelegationGrant>(value.clone()).is_ok()),
+        "delegation-grant-list" => {
+            Ok(serde_json::from_value::<ListResponse<DelegationGrant>>(value.clone()).is_ok())
+        }
+        "authz-decision-response" => {
+            Ok(serde_json::from_value::<AuthzDecisionResponse>(value.clone()).is_ok())
+        }
+        "resource" => Ok(serde_json::from_value::<Resource>(value.clone()).is_ok()),
+        "resource-list" => {
+            Ok(serde_json::from_value::<ListResponse<Resource>>(value.clone()).is_ok())
+        }
+        "audit-log" => Ok(serde_json::from_value::<AuditLog>(value.clone()).is_ok()),
+        "audit-log-list" => {
+            Ok(serde_json::from_value::<ListResponse<AuditLog>>(value.clone()).is_ok())
+        }
         "problem" => Ok(serde_json::from_value::<Problem>(value.clone()).is_ok()),
         other => Err(format!("unsupported live differential schema: {other}")),
     }

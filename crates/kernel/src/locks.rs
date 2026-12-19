@@ -34,3 +34,61 @@ pub(crate) async fn acquire_business_lock(
         .await?;
     Ok(())
 }
+
+pub(crate) const WAVE2_DELEGATION_GRANT_LOCK: &str = "wave2_delegation_grant";
+pub(crate) const WAVE2_RESOURCE_LOCK: &str = "wave2_resource";
+
+/// Global lock order L0 for Wave 2 delegation grant writes.
+pub(crate) async fn acquire_delegation_grant_lock(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: jixia_contracts::TenantId,
+    delegator_principal_id: jixia_contracts::PrincipalId,
+    delegate_principal_id: jixia_contracts::PrincipalId,
+) -> Result<(), KernelError> {
+    acquire_business_lock(
+        conn,
+        WAVE2_DELEGATION_GRANT_LOCK,
+        &[
+            tenant_id.to_external(),
+            delegator_principal_id.to_external(),
+            delegate_principal_id.to_external(),
+        ],
+    )
+    .await
+}
+
+/// Global lock order L0 for Wave 2 resource registry writes.
+pub(crate) async fn acquire_resource_lock(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: jixia_contracts::TenantId,
+    resource_scope: &str,
+    organization_id: Option<jixia_contracts::OrganizationId>,
+    space_id: Option<jixia_contracts::SpaceId>,
+) -> Result<(), KernelError> {
+    acquire_business_lock(
+        conn,
+        WAVE2_RESOURCE_LOCK,
+        &[
+            tenant_id.to_external(),
+            resource_scope.to_owned(),
+            organization_id
+                .map(|id| id.to_external())
+                .unwrap_or_default(),
+            space_id.map(|id| id.to_external()).unwrap_or_default(),
+        ],
+    )
+    .await
+}
+
+/// L1 shared principal row locks acquired in ascending UUID order to prevent
+/// AB-BA deadlocks for bidirectional delegation grants.
+pub(crate) fn ordered_principal_ids(
+    first: jixia_contracts::PrincipalId,
+    second: jixia_contracts::PrincipalId,
+) -> (jixia_contracts::PrincipalId, jixia_contracts::PrincipalId) {
+    if first.as_uuid() <= second.as_uuid() {
+        (first, second)
+    } else {
+        (second, first)
+    }
+}

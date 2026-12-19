@@ -300,7 +300,8 @@ fn assert_fixture_counts(counts: &jixia_kernel::VisibleRowCounts) {
     }
     assert_eq!(counts.get("auth_sessions"), Some(1));
     assert_eq!(counts.get("idempotency_keys"), Some(1));
-    assert_eq!(counts.entries().len(), 19);
+    assert_eq!(counts.get("approval_requests"), Some(0));
+    assert_eq!(counts.entries().len(), 20);
 }
 
 fn assert_fixture_counts_with_spaces(counts: &jixia_kernel::VisibleRowCounts, spaces: i64) {
@@ -340,7 +341,8 @@ fn assert_probe_counts(counts: &jixia_kernel::VisibleRowCounts) {
     }
     assert_eq!(counts.get("auth_sessions"), Some(1));
     assert_eq!(counts.get("idempotency_keys"), Some(1));
-    assert_eq!(counts.entries().len(), 19);
+    assert_eq!(counts.get("approval_requests"), Some(0));
+    assert_eq!(counts.entries().len(), 20);
 }
 
 async fn raw_app_pool(app_url: &str) -> Result<PgPool, sqlx::Error> {

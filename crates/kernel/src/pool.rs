@@ -1,4 +1,4 @@
-use crate::audit::PgDeniedAuditSink;
+use crate::audit::{PgDeniedAuditSink, PgGovernanceAuditSink};
 use crate::tenant_tx::{PgSystemTenantTx, PgTenantTx};
 use crate::KernelError;
 use jixia_contracts::{PrincipalId, TenantId};
@@ -123,6 +123,10 @@ impl DbPools {
 
     pub fn denied_audit_sink(&self) -> PgDeniedAuditSink {
         PgDeniedAuditSink::new(self.audit_pool.clone())
+    }
+
+    pub fn governance_audit_sink(&self) -> PgGovernanceAuditSink {
+        PgGovernanceAuditSink::new(self.audit_pool.clone())
     }
 
     /// Acquires every connection in the main pool simultaneously and checks

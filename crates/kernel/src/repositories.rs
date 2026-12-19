@@ -24,7 +24,7 @@ pub const CORE_TABLES: [&str; 17] = [
     "outbox_events",
 ];
 
-pub const RUNTIME_TABLES: [&str; 2] = ["auth_sessions", "idempotency_keys"];
+pub const RUNTIME_TABLES: [&str; 3] = ["auth_sessions", "idempotency_keys", "approval_requests"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibleRowCounts {

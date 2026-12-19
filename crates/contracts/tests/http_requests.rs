@@ -289,3 +289,123 @@ fn organization(raw: &str) -> jixia_contracts::OrganizationId {
 fn space_id(raw: &str) -> jixia_contracts::SpaceId {
     jixia_contracts::SpaceId::parse(raw).expect("space id")
 }
+
+#[test]
+fn wave2_request_dto_strictness_and_delegation_validation() {
+    use jixia_contracts::{
+        AuthzCheckRequest, AuthzDecisionResponse, DelegationGrantCreateRequest,
+        ResourceCreateRequest, ResourceResolveRequest,
+    };
+    let admin = "usr_01900000-0000-7000-8000-000000000401";
+    let agent = "agt_01900000-0000-7000-8000-000000000402";
+    let org = "org_01900000-0000-7000-8000-000000000201";
+    let space = "spc_01900000-0000-7000-8000-000000000301";
+    let resource = "res_01900000-0000-7000-8000-000000000701";
+    let tenant = "tnt_01900000-0000-7000-8000-000000000101";
+
+    let valid_grant = json!({
+        "delegator_principal_id": admin,
+        "delegate_principal_id": agent,
+        "capabilities": ["resource.registry.read"],
+        "max_depth": 1,
+        "expires_at": "2035-01-01T00:00:00Z"
+    });
+    let parsed: DelegationGrantCreateRequest =
+        serde_json::from_value(valid_grant.clone()).expect("valid grant");
+    assert_eq!(parsed.max_depth, 1);
+    assert_eq!(parsed.capabilities.len(), 1);
+    let mut unknown = valid_grant.clone();
+    unknown["extra"] = json!(true);
+    assert!(serde_json::from_value::<DelegationGrantCreateRequest>(unknown).is_err());
+    let mut depth = valid_grant.clone();
+    depth["max_depth"] = json!(2);
+    assert!(serde_json::from_value::<DelegationGrantCreateRequest>(depth).is_err());
+    let mut empty = valid_grant.clone();
+    empty["capabilities"] = json!([]);
+    assert!(serde_json::from_value::<DelegationGrantCreateRequest>(empty).is_err());
+    let mut self_delegation = valid_grant.clone();
+    self_delegation["delegate_principal_id"] = json!(admin);
+    assert!(serde_json::from_value::<DelegationGrantCreateRequest>(self_delegation).is_err());
+    let mut bad_capability = valid_grant;
+    bad_capability["capabilities"] = json!(["invalid"]);
+    assert!(serde_json::from_value::<DelegationGrantCreateRequest>(bad_capability).is_err());
+
+    let authz = serde_json::from_value::<AuthzCheckRequest>(json!({
+        "principal_id": agent,
+        "capability_id": "resource.registry.read",
+        "scope": {"kind": "space", "tenant_id": tenant, "organization_id": org, "space_id": space}
+    }))
+    .expect("valid authz check");
+    assert_eq!(
+        authz.principal_id.kind(),
+        jixia_contracts::PrincipalKind::Agent
+    );
+    assert!(serde_json::from_value::<AuthzCheckRequest>(json!({
+        "principal_id": agent,
+        "capability_id": "resource.registry.read",
+        "scope": {"kind": "tenant", "tenant_id": tenant},
+        "extra": true
+    }))
+    .is_err());
+    let response: AuthzDecisionResponse = serde_json::from_value(json!({
+        "decision": "require_approval",
+        "reason_code": "authz.require_approval"
+    }))
+    .expect("valid authz response");
+    assert_eq!(
+        serde_json::to_value(&response).expect("serialize"),
+        json!({"decision": "require_approval", "reason_code": "authz.require_approval"})
+    );
+    assert!(serde_json::from_value::<AuthzDecisionResponse>(json!({
+        "decision": "require_approval",
+        "reason_code": "authz.require_approval",
+        "extra": true
+    }))
+    .is_err());
+
+    let omitted = serde_json::from_value::<ResourceCreateRequest>(json!({
+        "resource_kind": "document",
+        "resource_scope": "tenant",
+        "display_name": "Document"
+    }))
+    .expect("omitted scope ids");
+    assert!(omitted.organization_id.is_none());
+    assert!(omitted.space_id.is_none());
+    let explicit_null = serde_json::from_value::<ResourceCreateRequest>(json!({
+        "resource_kind": "document",
+        "resource_scope": "tenant",
+        "organization_id": null,
+        "space_id": null,
+        "display_name": "Document"
+    }))
+    .expect("explicit null scope ids");
+    assert!(explicit_null.organization_id.is_none());
+    let scoped = serde_json::from_value::<ResourceCreateRequest>(json!({
+        "resource_kind": "document",
+        "resource_scope": "space",
+        "organization_id": org,
+        "space_id": space,
+        "display_name": "Document"
+    }))
+    .expect("space scope");
+    assert_eq!(scoped.resource_scope, jixia_contracts::ScopeKind::Space);
+    assert!(serde_json::from_value::<ResourceCreateRequest>(json!({
+        "resource_kind": "document",
+        "resource_scope": "tenant",
+        "display_name": "Document",
+        "extra": true
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<ResourceResolveRequest>(json!({
+        "resource_id": resource,
+        "scope": {"kind": "organization", "tenant_id": tenant, "organization_id": org},
+        "extra": true
+    }))
+    .is_err());
+    let resolve = serde_json::from_value::<ResourceResolveRequest>(json!({
+        "resource_id": resource,
+        "scope": {"kind": "space", "tenant_id": tenant, "organization_id": org, "space_id": space}
+    }))
+    .expect("valid resolve");
+    assert_eq!(resolve.resource_id.to_external(), resource);
+}

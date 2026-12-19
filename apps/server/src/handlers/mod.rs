@@ -1,9 +1,13 @@
+pub mod audit_logs;
 pub mod auth;
+pub mod authz;
 pub mod credentials;
+pub mod delegations;
 pub mod memberships;
 pub mod organizations;
 pub mod permissions;
 pub mod principals;
+pub mod resources;
 pub mod role_assignments;
 pub mod roles;
 pub mod spaces;

@@ -983,11 +983,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "jixia-domain-audit"
+version = "0.1.0"
+dependencies = [
+ "jixia-contracts",
+ "jixia-kernel-boundary",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
+name = "jixia-domain-authz"
+version = "0.1.0"
+dependencies = [
+ "jixia-contracts",
+ "jixia-kernel-boundary",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "jixia-domain-identity"
 version = "0.1.0"
 dependencies = [
  "jixia-contracts",
  "jixia-kernel-boundary",
+ "thiserror",
+]
+
+[[package]]
+name = "jixia-domain-resources"
+version = "0.1.0"
+dependencies = [
+ "jixia-contracts",
+ "jixia-kernel-boundary",
+ "proptest",
  "thiserror",
 ]
 
@@ -1010,7 +1040,10 @@ dependencies = [
  "jiff",
  "jiff-sqlx",
  "jixia-contracts",
+ "jixia-domain-audit",
+ "jixia-domain-authz",
  "jixia-domain-identity",
+ "jixia-domain-resources",
  "jixia-domain-space",
  "jixia-kernel-boundary",
  "proptest",

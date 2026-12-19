@@ -1543,6 +1543,262 @@ async function main(): Promise<void> {
       409,
       "application/problem+json",
     );
+    const wave2Me = await api(baseUrl, "GET", "/api/v1/auth/me", authA, undefined);
+    const wave2MeObject = objectValue(wave2Me.value, "wave2Me");
+    const adminAId = stringField(wave2MeObject, "id", "wave2Me");
+    const wave2Key = (suffix: string): string => `live-wave2-${suffix}-${nonce}`;
+    const wave2Grant = recordExchange(
+      "wave2_create_delegation_grant",
+      "delegation-grant",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/delegation-grants",
+        { ...authA, "Idempotency-Key": wave2Key("delegation-create") },
+        {
+          delegator_principal_id: adminAId,
+          delegate_principal_id: principalId,
+          capabilities: ["resource.registry.read"],
+          max_depth: 1,
+          expires_at: "2035-01-01T00:00:00Z",
+        },
+      ),
+      201,
+      "application/json",
+    );
+    const delegationGrantId = stringField(
+      objectValue(wave2Grant.value, "wave2Grant"),
+      "id",
+      "wave2Grant",
+    );
+    recordExchange(
+      "wave2_list_delegation_grants",
+      "delegation-grant-list",
+      await api(baseUrl, "GET", "/api/v1/delegation-grants", authA, undefined),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "wave2_get_delegation_grant",
+      "delegation-grant",
+      await api(
+        baseUrl,
+        "GET",
+        `/api/v1/delegation-grants/${delegationGrantId}`,
+        authA,
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "wave2_authz_check_allow",
+      "authz-decision-response",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/authz/check",
+        { ...authA, "Idempotency-Key": wave2Key("authz-allow") },
+        {
+          principal_id: principalId,
+          capability_id: "resource.registry.read",
+          scope: {
+            kind: "organization",
+            tenant_id: tenantAId,
+            organization_id: organizationId,
+          },
+        },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "wave2_authz_check_deny",
+      "authz-decision-response",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/authz/check",
+        { ...authA, "Idempotency-Key": wave2Key("authz-deny") },
+        {
+          principal_id: principalId,
+          capability_id: "audit.log.read",
+          scope: { kind: "tenant", tenant_id: tenantAId },
+        },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "wave2_authz_check_cross_tenant",
+      "problem",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/authz/check",
+        authA,
+        {
+          principal_id: principalId,
+          capability_id: "resource.registry.read",
+          scope: { kind: "tenant", tenant_id: tenantCId },
+        },
+      ),
+      404,
+      "application/problem+json",
+    );
+    recordExchange(
+      "wave2_create_delegation_grant_invalid",
+      "problem",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/delegation-grants",
+        { ...authA, "Idempotency-Key": wave2Key("delegation-invalid") },
+        {
+          delegator_principal_id: adminAId,
+          delegate_principal_id: principalId,
+          capabilities: ["resource.registry.read"],
+          max_depth: 2,
+          expires_at: "2035-01-01T00:00:00Z",
+        },
+      ),
+      400,
+      "application/problem+json",
+    );
+    recordExchange(
+      "wave2_get_missing_delegation_grant",
+      "problem",
+      await api(
+        baseUrl,
+        "GET",
+        "/api/v1/delegation-grants/del_01900000-0000-7000-8000-000000000999",
+        authA,
+        undefined,
+      ),
+      404,
+      "application/problem+json",
+    );
+    const wave2Resource = recordExchange(
+      "wave2_create_resource",
+      "resource",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/resources",
+        { ...authA, "Idempotency-Key": wave2Key("resource-create") },
+        {
+          resource_kind: "document",
+          resource_scope: "space",
+          organization_id: organizationId,
+          space_id: spaceId,
+          display_name: "Live Resource",
+        },
+      ),
+      201,
+      "application/json",
+    );
+    const resourceId = stringField(
+      objectValue(wave2Resource.value, "wave2Resource"),
+      "id",
+      "wave2Resource",
+    );
+    recordExchange(
+      "wave2_list_resources",
+      "resource-list",
+      await api(baseUrl, "GET", "/api/v1/resources", authA, undefined),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "wave2_get_resource",
+      "resource",
+      await api(baseUrl, "GET", `/api/v1/resources/${resourceId}`, authA, undefined),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "wave2_resolve_resource",
+      "resource",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/resources/resolve",
+        { ...authA, "Idempotency-Key": wave2Key("resource-resolve") },
+        {
+          resource_id: resourceId,
+          scope: {
+            kind: "space",
+            tenant_id: tenantAId,
+            organization_id: organizationId,
+            space_id: spaceId,
+          },
+        },
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "wave2_resolve_resource_scope_mismatch",
+      "problem",
+      await api(
+        baseUrl,
+        "POST",
+        "/api/v1/resources/resolve",
+        authA,
+        {
+          resource_id: resourceId,
+          scope: { kind: "tenant", tenant_id: tenantAId },
+        },
+      ),
+      404,
+      "application/problem+json",
+    );
+    recordExchange(
+      "wave2_get_missing_resource",
+      "problem",
+      await api(
+        baseUrl,
+        "GET",
+        "/api/v1/resources/res_01900000-0000-7000-8000-000000000999",
+        authA,
+        undefined,
+      ),
+      404,
+      "application/problem+json",
+    );
+    recordExchange(
+      "wave2_revoke_delegation_grant",
+      "delegation-grant",
+      await api(
+        baseUrl,
+        "POST",
+        `/api/v1/delegation-grants/${delegationGrantId}/revoke`,
+        { ...authA, "Idempotency-Key": wave2Key("delegation-revoke") },
+        undefined,
+      ),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "wave2_list_audit_logs",
+      "audit-log-list",
+      await api(baseUrl, "GET", "/api/v1/audit-logs", authA, undefined),
+      200,
+      "application/json",
+    );
+    recordExchange(
+      "wave2_list_audit_logs_forbidden",
+      "problem",
+      await api(
+        baseUrl,
+        "GET",
+        "/api/v1/audit-logs",
+        { Authorization: `Bearer ${userCToken}` },
+        undefined,
+      ),
+      403,
+      "application/problem+json",
+    );
     if (tenantAId.length === 0) {
       throw new Error("tenant id must not be empty");
     }
@@ -1627,6 +1883,9 @@ async function main(): Promise<void> {
     "role-list": "role",
     "permission-list": "permission",
     "principal-role-assignment-list": "principal-role-assignment",
+    "delegation-grant-list": "delegation-grant",
+    "resource-list": "resource",
+    "audit-log-list": "audit-log",
   };
   for (const [listName, itemName] of Object.entries(listEnvelopes)) {
     ajv.addSchema({
@@ -1682,6 +1941,31 @@ async function main(): Promise<void> {
       },
     },
   });
+  const authzDecisionAjv = ajv.compile({
+    type: "object",
+    additionalProperties: false,
+    required: ["decision", "reason_code"],
+    properties: {
+      decision: {
+        type: "string",
+        enum: ["allow", "deny", "require_approval"],
+      },
+      reason_code: {
+        type: "string",
+        pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+        maxLength: 128,
+      },
+    },
+  });
+  const authzDecisionZod = z
+    .object({
+      decision: z.enum(["allow", "deny", "require_approval"]),
+      reason_code: z
+        .string()
+        .max(128)
+        .regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/),
+    })
+    .strict();
   const errorCodeZod = z.enum(errorCodes);
   const errorDetailZod = z
     .object({
@@ -1763,6 +2047,24 @@ async function main(): Promise<void> {
         next_cursor: z.string().nullable().optional(),
       })
       .strict(),
+    "delegation-grant-list": z
+      .object({
+        items: z.array(schemaRegistry["delegation-grant"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "resource-list": z
+      .object({
+        items: z.array(schemaRegistry["resource"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
+    "audit-log-list": z
+      .object({
+        items: z.array(schemaRegistry["audit-log"]),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .strict(),
   };
   const zodSchemas: Record<string, SafeParser> = {
     ...schemaRegistry,
@@ -1785,6 +2087,9 @@ async function main(): Promise<void> {
       problemCount += 1;
       ajvAccept = problemAjv(exchange.value) === true;
       zodAccept = problemZod.safeParse(exchange.value).success;
+    } else if (exchange.schema === "authz-decision-response") {
+      ajvAccept = authzDecisionAjv(exchange.value) === true;
+      zodAccept = authzDecisionZod.safeParse(exchange.value).success;
     } else {
       const validator = ajv.getSchema(
         `https://schemas.jixia.dev/v1/${exchange.schema}.schema.json`,

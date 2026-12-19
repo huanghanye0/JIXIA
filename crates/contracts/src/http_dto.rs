@@ -1,7 +1,12 @@
-use crate::id::{OrganizationId, PermissionId, PrincipalId, PrincipalKind, RoleId, SpaceId};
-use crate::state::{CredentialKind, MemberRole, PolicyEffect, RiskLevel, ScopeKind, Visibility};
+use crate::id::{
+    OrganizationId, PermissionId, PrincipalId, PrincipalKind, ResourceId, RoleId, SpaceId,
+};
+use crate::primitives::{CapabilityId, ReasonCode, ResourceKind, Slug};
+use crate::resource::ResourceScope;
+use crate::state::{
+    AuditDecision, CredentialKind, MemberRole, PolicyEffect, RiskLevel, ScopeKind, Visibility,
+};
 use crate::timestamp::UtcTimestamp;
-use crate::{CapabilityId, Slug};
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -368,6 +373,98 @@ pub struct SpaceConfigurationPutRequest {
     pub version: u32,
     pub require_approval_for_high_risk: bool,
     pub allow_agent_autonomy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DelegationGrantCreateRequest {
+    pub delegator_principal_id: PrincipalId,
+    pub delegate_principal_id: PrincipalId,
+    pub capabilities: Vec<CapabilityId>,
+    pub max_depth: u8,
+    pub expires_at: UtcTimestamp,
+}
+
+impl<'de> Deserialize<'de> for DelegationGrantCreateRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            delegator_principal_id: PrincipalId,
+            delegate_principal_id: PrincipalId,
+            capabilities: Vec<String>,
+            max_depth: u8,
+            expires_at: UtcTimestamp,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        if raw.max_depth != 1 {
+            return Err(de::Error::custom(
+                "INVALID_DELEGATION: max_depth must equal 1",
+            ));
+        }
+        if raw.delegator_principal_id == raw.delegate_principal_id {
+            return Err(de::Error::custom(
+                "INVALID_DELEGATION: self delegation is forbidden",
+            ));
+        }
+        if raw.capabilities.is_empty() {
+            return Err(de::Error::custom(
+                "INVALID_DELEGATION: delegation grant has no capabilities",
+            ));
+        }
+        let mut capabilities = Vec::with_capacity(raw.capabilities.len());
+        for capability in raw.capabilities {
+            let parsed = CapabilityId::parse(&capability).map_err(|_| {
+                de::Error::custom(
+                    "INVALID_DELEGATION: capability_id must be three lowercase segments",
+                )
+            })?;
+            capabilities.push(parsed);
+        }
+        Ok(Self {
+            delegator_principal_id: raw.delegator_principal_id,
+            delegate_principal_id: raw.delegate_principal_id,
+            capabilities,
+            max_depth: raw.max_depth,
+            expires_at: raw.expires_at,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthzCheckRequest {
+    pub principal_id: PrincipalId,
+    pub capability_id: CapabilityId,
+    pub scope: ResourceScope,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthzDecisionResponse {
+    pub decision: AuditDecision,
+    pub reason_code: ReasonCode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceCreateRequest {
+    pub resource_kind: ResourceKind,
+    pub resource_scope: ScopeKind,
+    #[serde(default)]
+    pub organization_id: Option<OrganizationId>,
+    #[serde(default)]
+    pub space_id: Option<SpaceId>,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceResolveRequest {
+    pub resource_id: ResourceId,
+    pub scope: ResourceScope,
 }
 
 impl<'de> Deserialize<'de> for SpaceConfigurationPutRequest {

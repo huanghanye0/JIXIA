@@ -5,6 +5,9 @@ members = [
   "crates/kernel-boundary",
   "crates/domain-identity",
   "crates/domain-space",
+  "crates/domain-authz",
+  "crates/domain-audit",
+  "crates/domain-resources",
   "crates/kernel",
   "apps/server",
 ]
