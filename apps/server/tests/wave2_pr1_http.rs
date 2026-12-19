@@ -2546,3 +2546,770 @@ fn wave2_debug_logs_secret_canary() -> TestResult<()> {
     }
     Ok(())
 }
+
+async fn create_permission_for_test(
+    addr: SocketAddr,
+    admin_token: &str,
+    capability_id: &str,
+    risk_level: &str,
+) -> TestResult<String> {
+    let response = request(
+        addr,
+        "POST",
+        "/api/v1/permissions",
+        Some(admin_token),
+        Some(&ascii_key("w2-test-perm")),
+        Some(&json!({
+            "capability_id": capability_id,
+            "risk_level": risk_level,
+            "description": "Wave2 follow-up permission"
+        })),
+    )
+    .await?;
+    response.assert_status(201);
+    response.json()["id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "missing permission id".into())
+}
+
+async fn create_role_for_test(
+    addr: SocketAddr,
+    admin_token: &str,
+    scope_kind: &str,
+    organization_id: Option<&str>,
+    space_id: Option<&str>,
+    name: &str,
+) -> TestResult<String> {
+    let mut body = json!({
+        "scope_kind": scope_kind,
+        "name": name,
+        "description": "Wave2 follow-up role"
+    });
+    if let Some(organization_id) = organization_id {
+        body["organization_id"] = json!(organization_id);
+    }
+    if let Some(space_id) = space_id {
+        body["space_id"] = json!(space_id);
+    }
+    let response = request(
+        addr,
+        "POST",
+        "/api/v1/roles",
+        Some(admin_token),
+        Some(&ascii_key("w2-test-role")),
+        Some(&body),
+    )
+    .await?;
+    response.assert_status(201);
+    response.json()["id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "missing role id".into())
+}
+
+async fn bind_permission_for_test(
+    addr: SocketAddr,
+    admin_token: &str,
+    role_id: &str,
+    permission_id: &str,
+) -> TestResult<()> {
+    request(
+        addr,
+        "POST",
+        &format!("/api/v1/roles/{role_id}/permissions"),
+        Some(admin_token),
+        Some(&ascii_key("w2-test-bind")),
+        Some(&json!({"permission_id": permission_id})),
+    )
+    .await?
+    .assert_status(200);
+    Ok(())
+}
+
+async fn assign_role_for_test(
+    addr: SocketAddr,
+    admin_token: &str,
+    principal_external: &str,
+    role_id: &str,
+    scope_kind: &str,
+    organization_id: Option<&str>,
+    space_id: Option<&str>,
+) -> TestResult<()> {
+    let mut body = json!({
+        "principal_id": principal_external,
+        "role_id": role_id,
+        "scope_kind": scope_kind
+    });
+    if let Some(organization_id) = organization_id {
+        body["organization_id"] = json!(organization_id);
+    }
+    if let Some(space_id) = space_id {
+        body["space_id"] = json!(space_id);
+    }
+    request(
+        addr,
+        "POST",
+        "/api/v1/role-assignments",
+        Some(admin_token),
+        Some(&ascii_key("w2-test-assign")),
+        Some(&body),
+    )
+    .await?
+    .assert_status(201);
+    Ok(())
+}
+
+async fn add_org_owner_for_test(
+    addr: SocketAddr,
+    admin_token: &str,
+    organization_external: &str,
+    principal_external: &str,
+) -> TestResult<()> {
+    let membership = request(
+        addr,
+        "POST",
+        &format!("/api/v1/organizations/{organization_external}/memberships"),
+        Some(admin_token),
+        Some(&ascii_key("w2-test-org-owner")),
+        Some(&json!({
+            "principal_id": principal_external,
+            "member_role": "owner"
+        })),
+    )
+    .await?;
+    membership.assert_status(201);
+    let membership_id = membership.json()["id"]
+        .as_str()
+        .ok_or("missing membership id")?
+        .to_owned();
+    request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/organizations/{organization_external}/memberships/{membership_id}/transitions"
+        ),
+        Some(admin_token),
+        Some(&ascii_key("w2-test-org-owner-active")),
+        Some(&json!({"to_status": "active"})),
+    )
+    .await?
+    .assert_status(200);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave2_pr1_b1_archived_org_unauthorized_deny_and_new_write_conflict() -> TestResult<()> {
+    if !configured() {
+        return Ok(());
+    }
+    let server = start_server().await?;
+    let addr = server.addr;
+    let outcome = run_b1_unauthorized(addr).await;
+    server.stop().await;
+    outcome
+}
+
+async fn run_b1_unauthorized(addr: SocketAddr) -> TestResult<()> {
+    let tag = unique("b1a");
+    let tenant = create_tenant_session(addr, &tag).await?;
+    let admin = tenant.token.clone();
+    let tenant_external = tenant.tenant_id.to_external();
+    let (outsider, outsider_token) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "B1 Outsider",
+        USER_PASSWORD,
+    )
+    .await?;
+    let org = create_org(addr, &admin, &tag).await?;
+    let org_external = org.id.to_external();
+    let space = create_space(addr, &admin, &org_external, "private", "B1 Space").await?;
+    request(
+        addr,
+        "POST",
+        &format!("/api/v1/organizations/{org_external}/transitions"),
+        Some(&admin),
+        Some(&ascii_key("w2-b1-archive")),
+        Some(&json!({"to_status": "archived"})),
+    )
+    .await?
+    .assert_status(200);
+    let outsider_external = outsider.id.to_external();
+    let deny_before =
+        fixture_audit_deny_count(&tenant_external, &outsider_external, "resource.create")?;
+    let org_scope = json!({
+        "resource_kind": "document",
+        "resource_scope": "organization",
+        "organization_id": org_external,
+        "display_name": "B1 Outsider Org Attempt"
+    });
+    let outsider_org = request(
+        addr,
+        "POST",
+        "/api/v1/resources",
+        Some(&outsider_token),
+        Some(&ascii_key("w2-b1-outsider-org")),
+        Some(&org_scope),
+    )
+    .await?;
+    outsider_org.assert_problem(403, ErrorCode::Forbidden);
+    let space_scope = json!({
+        "resource_kind": "document",
+        "resource_scope": "space",
+        "organization_id": org_external,
+        "space_id": space,
+        "display_name": "B1 Outsider Space Attempt"
+    });
+    let outsider_space = request(
+        addr,
+        "POST",
+        "/api/v1/resources",
+        Some(&outsider_token),
+        Some(&ascii_key("w2-b1-outsider-space")),
+        Some(&space_scope),
+    )
+    .await?;
+    outsider_space.assert_problem(403, ErrorCode::Forbidden);
+    let deny_after =
+        fixture_audit_deny_count(&tenant_external, &outsider_external, "resource.create")?;
+    assert_eq!(deny_after - deny_before, 2);
+    let admin_new_org_write = request(
+        addr,
+        "POST",
+        "/api/v1/resources",
+        Some(&admin),
+        Some(&ascii_key("w2-b1-admin-new-org")),
+        Some(&org_scope),
+    )
+    .await?;
+    admin_new_org_write.assert_problem(409, ErrorCode::Conflict);
+    let admin_new_space_write = request(
+        addr,
+        "POST",
+        "/api/v1/resources",
+        Some(&admin),
+        Some(&ascii_key("w2-b1-admin-new-space")),
+        Some(&space_scope),
+    )
+    .await?;
+    admin_new_space_write.assert_problem(409, ErrorCode::Conflict);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave2_pr1_b1_archived_org_idempotent_replay() -> TestResult<()> {
+    if !configured() {
+        return Ok(());
+    }
+    let server = start_server().await?;
+    let addr = server.addr;
+    let outcome = run_b1_replay(addr).await;
+    server.stop().await;
+    outcome
+}
+
+async fn run_b1_replay(addr: SocketAddr) -> TestResult<()> {
+    let tag = unique("b1b");
+    let tenant = create_tenant_session(addr, &tag).await?;
+    let admin = tenant.token.clone();
+    let org = create_org(addr, &admin, &tag).await?;
+    let org_external = org.id.to_external();
+    let tenant_external = tenant.tenant_id.to_external();
+    let body = json!({
+        "resource_kind": "document",
+        "resource_scope": "organization",
+        "organization_id": org_external,
+        "display_name": "B1 Replay Resource"
+    });
+    let key = ascii_key("w2-b1-replay");
+    let created = request(
+        addr,
+        "POST",
+        "/api/v1/resources",
+        Some(&admin),
+        Some(&key),
+        Some(&body),
+    )
+    .await?;
+    created.assert_status(201);
+    let original = created.parse::<Resource>();
+    request(
+        addr,
+        "POST",
+        &format!("/api/v1/organizations/{org_external}/transitions"),
+        Some(&admin),
+        Some(&ascii_key("w2-b1b-archive")),
+        Some(&json!({"to_status": "archived"})),
+    )
+    .await?
+    .assert_status(200);
+    let replay = request(
+        addr,
+        "POST",
+        "/api/v1/resources",
+        Some(&admin),
+        Some(&key),
+        Some(&body),
+    )
+    .await?;
+    replay.assert_status(201);
+    let replayed = replay.parse::<Resource>();
+    assert_eq!(replayed.id, original.id);
+    assert_eq!(
+        fixture_resource_count(&tenant_external, "B1 Replay Resource")?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave2_pr1_b2_delegated_grant_manage_attribution() -> TestResult<()> {
+    if !configured() {
+        return Ok(());
+    }
+    let server = start_server().await?;
+    let addr = server.addr;
+    let outcome = run_b2_attribution(addr).await;
+    server.stop().await;
+    outcome
+}
+
+async fn run_b2_attribution(addr: SocketAddr) -> TestResult<()> {
+    let tag = unique("b2");
+    let tenant = create_tenant_session(addr, &tag).await?;
+    let admin = tenant.token.clone();
+    let (user_b, user_b_token) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "B2 Delegated Manager",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (user_c, _) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "B2 Delegator",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (outsider, _) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "B2 Outsider",
+        USER_PASSWORD,
+    )
+    .await?;
+    create_delegation_grant(
+        addr,
+        &admin,
+        &json!({
+            "delegator_principal_id": tenant.admin_id,
+            "delegate_principal_id": user_b.id.to_external(),
+            "capabilities": ["delegation.grant.manage"],
+            "max_depth": 1,
+            "expires_at": "2035-01-01T00:00:00Z"
+        }),
+    )
+    .await?
+    .assert_status(201);
+    let created = create_delegation_grant(
+        addr,
+        &user_b_token,
+        &json!({
+            "delegator_principal_id": user_c.id.to_external(),
+            "delegate_principal_id": outsider.id.to_external(),
+            "capabilities": ["space.content.read"],
+            "max_depth": 1,
+            "expires_at": "2035-01-01T00:00:00Z"
+        }),
+    )
+    .await?;
+    created.assert_status(201);
+    let delegated_grant = created.parse::<DelegationGrant>();
+    request(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/delegation-grants/{}/revoke",
+            delegated_grant.id.to_external()
+        ),
+        Some(&user_b_token),
+        Some(&ascii_key("w2-b2-revoke")),
+        None,
+    )
+    .await?
+    .assert_status(200);
+    let audit_logs = fetch_all_audit_logs(addr, &admin).await?;
+    let create_row = audit_logs
+        .iter()
+        .find(|entry| {
+            entry.action == "delegation_grant.created"
+                && entry.decision == AuditDecision::Allow
+                && entry.actor_principal_id == Some(user_b.id)
+        })
+        .ok_or("missing delegated delegation_grant.created audit row")?;
+    assert_eq!(
+        create_row
+            .delegated_by_principal_id
+            .map(|id| id.to_external()),
+        Some(tenant.admin_id.clone())
+    );
+    let revoke_row = audit_logs
+        .iter()
+        .find(|entry| {
+            entry.action == "delegation_grant.revoked"
+                && entry.decision == AuditDecision::Allow
+                && entry.actor_principal_id == Some(user_b.id)
+        })
+        .ok_or("missing delegated delegation_grant.revoked audit row")?;
+    assert_eq!(
+        revoke_row
+            .delegated_by_principal_id
+            .map(|id| id.to_external()),
+        Some(tenant.admin_id.clone())
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave2_pr1_b3_authz_check_caller_authorization() -> TestResult<()> {
+    if !configured() {
+        return Ok(());
+    }
+    let server = start_server().await?;
+    let addr = server.addr;
+    let outcome = run_b3_authz_caller(addr).await;
+    server.stop().await;
+    outcome
+}
+
+async fn run_b3_authz_caller(addr: SocketAddr) -> TestResult<()> {
+    let tag = unique("b3");
+    let tenant = create_tenant_session(addr, &tag).await?;
+    let admin = tenant.token.clone();
+    let (checker, checker_token) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "B3 Explicit Checker",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (outsider, outsider_token) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "B3 Outsider",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (agent_owner, agent_owner_token) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "agent",
+        "B3 Agent Org Owner",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (human_owner, human_owner_token) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "B3 Human Org Owner",
+        USER_PASSWORD,
+    )
+    .await?;
+    let (victim, _) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "B3 Victim",
+        USER_PASSWORD,
+    )
+    .await?;
+    let tenant_external = tenant.tenant_id.to_external();
+    let permission_id =
+        create_permission_for_test(addr, &admin, "authz.decision.check", "low").await?;
+    let role_id = create_role_for_test(
+        addr,
+        &admin,
+        "tenant",
+        None,
+        None,
+        "B3 Explicit Checker Role",
+    )
+    .await?;
+    bind_permission_for_test(addr, &admin, &role_id, &permission_id).await?;
+    assign_role_for_test(
+        addr,
+        &admin,
+        &checker.id.to_external(),
+        &role_id,
+        "tenant",
+        None,
+        None,
+    )
+    .await?;
+    let org_agent = create_org(addr, &admin, &format!("{tag}-agent")).await?;
+    let org_agent_external = org_agent.id.to_external();
+    add_org_owner_for_test(
+        addr,
+        &admin,
+        &org_agent_external,
+        &agent_owner.id.to_external(),
+    )
+    .await?;
+    let space_agent = create_space(
+        addr,
+        &admin,
+        &org_agent_external,
+        "private",
+        "B3 Agent Space",
+    )
+    .await?;
+    let space_deny = create_space(
+        addr,
+        &admin,
+        &org_agent_external,
+        "private",
+        "B3 Deny Space",
+    )
+    .await?;
+    let org_human = create_org(addr, &admin, &format!("{tag}-human")).await?;
+    let org_human_external = org_human.id.to_external();
+    add_org_owner_for_test(
+        addr,
+        &admin,
+        &org_human_external,
+        &human_owner.id.to_external(),
+    )
+    .await?;
+    let space_deleted = create_space(
+        addr,
+        &admin,
+        &org_human_external,
+        "private",
+        "B3 Deleted Space",
+    )
+    .await?;
+    transition_space(addr, &admin, &space_deleted, "deleted")
+        .await?
+        .assert_status(200);
+
+    // P3.4A: explicit RBAC authz.decision.check grants caller authorization.
+    let p34a = request(
+        addr,
+        "POST",
+        "/api/v1/authz/check",
+        Some(&checker_token),
+        Some(&ascii_key("w2-b3-a")),
+        Some(&json!({
+            "principal_id": victim.id.to_external(),
+            "capability_id": "space.content.read",
+            "scope": {
+                "kind": "organization",
+                "tenant_id": tenant_external,
+                "organization_id": org_agent_external
+            }
+        })),
+    )
+    .await?;
+    p34a.assert_status(200);
+
+    // P3.4B: Agent Org Owner read-only check in default high-risk Space.
+    let p34b = request(
+        addr,
+        "POST",
+        "/api/v1/authz/check",
+        Some(&agent_owner_token),
+        Some(&ascii_key("w2-b3-b")),
+        Some(&json!({
+            "principal_id": victim.id.to_external(),
+            "capability_id": "space.content.read",
+            "scope": {
+                "kind": "space",
+                "tenant_id": tenant_external,
+                "organization_id": org_agent_external,
+                "space_id": space_agent
+            }
+        })),
+    )
+    .await?;
+    p34b.assert_status(200);
+    assert_eq!(
+        fixture_approval_count(&tenant_external, &agent_owner.id.to_external(), "pending")?,
+        0
+    );
+
+    // P3.4C: Org Owner checking in a deleted Space of own Org returns 200 space_deleted.
+    let p34c = request(
+        addr,
+        "POST",
+        "/api/v1/authz/check",
+        Some(&human_owner_token),
+        Some(&ascii_key("w2-b3-c")),
+        Some(&json!({
+            "principal_id": victim.id.to_external(),
+            "capability_id": "space.content.read",
+            "scope": {
+                "kind": "space",
+                "tenant_id": tenant_external,
+                "organization_id": org_human_external,
+                "space_id": space_deleted
+            }
+        })),
+    )
+    .await?;
+    p34c.assert_status(200);
+    assert_eq!(p34c.json()["decision"], "deny");
+    assert_eq!(p34c.json()["reason_code"], "authz.space_deleted");
+
+    // Unrelated normal principal still gets 403 when probing others.
+    let outsider_external = outsider.id.to_external();
+    let deny_before =
+        fixture_audit_deny_count(&tenant_external, &outsider_external, "authz.check")?;
+    let outsider_org_probe = request(
+        addr,
+        "POST",
+        "/api/v1/authz/check",
+        Some(&outsider_token),
+        Some(&ascii_key("w2-b3-outsider-org")),
+        Some(&json!({
+            "principal_id": victim.id.to_external(),
+            "capability_id": "space.content.read",
+            "scope": {
+                "kind": "organization",
+                "tenant_id": tenant_external,
+                "organization_id": org_agent_external
+            }
+        })),
+    )
+    .await?;
+    outsider_org_probe.assert_problem(403, ErrorCode::Forbidden);
+    let outsider_deleted_probe = request(
+        addr,
+        "POST",
+        "/api/v1/authz/check",
+        Some(&outsider_token),
+        Some(&ascii_key("w2-b3-outsider-deleted")),
+        Some(&json!({
+            "principal_id": victim.id.to_external(),
+            "capability_id": "space.content.read",
+            "scope": {
+                "kind": "space",
+                "tenant_id": tenant_external,
+                "organization_id": org_human_external,
+                "space_id": space_deleted
+            }
+        })),
+    )
+    .await?;
+    outsider_deleted_probe.assert_problem(403, ErrorCode::Forbidden);
+    let deny_after = fixture_audit_deny_count(&tenant_external, &outsider_external, "authz.check")?;
+    assert_eq!(deny_after - deny_before, 2);
+
+    // Explicit Deny remains effective for an active Space.
+    request(
+        addr,
+        "POST",
+        &format!("/api/v1/spaces/{space_deny}/policies"),
+        Some(&admin),
+        Some(&ascii_key("w2-b3-deny-policy")),
+        Some(&json!({
+            "effect": "deny",
+            "principal_id": agent_owner.id.to_external(),
+            "principal_kind": "agent",
+            "capability_id": "authz.decision.check"
+        })),
+    )
+    .await?
+    .assert_status(201);
+    let explicit_deny_probe = request(
+        addr,
+        "POST",
+        "/api/v1/authz/check",
+        Some(&agent_owner_token),
+        Some(&ascii_key("w2-b3-explicit-deny")),
+        Some(&json!({
+            "principal_id": victim.id.to_external(),
+            "capability_id": "space.content.read",
+            "scope": {
+                "kind": "space",
+                "tenant_id": tenant_external,
+                "organization_id": org_agent_external,
+                "space_id": space_deny
+            }
+        })),
+    )
+    .await?;
+    explicit_deny_probe.assert_problem(403, ErrorCode::Forbidden);
+    let audit_logs = fetch_all_audit_logs(addr, &admin).await?;
+    assert!(audit_logs.iter().any(|entry| {
+        entry.action == "authz.check"
+            && entry.decision == AuditDecision::Deny
+            && entry.actor_principal_id == Some(agent_owner.id)
+            && entry.reason_code.as_str() == "authz.explicit_deny"
+    }));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave2_pr1_nb1_lock_principal_pair_existence_before_status() -> TestResult<()> {
+    if !configured() {
+        return Ok(());
+    }
+    let server = start_server().await?;
+    let addr = server.addr;
+    let outcome = run_nb1_lock_order(addr).await;
+    server.stop().await;
+    outcome
+}
+
+async fn run_nb1_lock_order(addr: SocketAddr) -> TestResult<()> {
+    let tag = unique("nb1");
+    let tenant = create_tenant_session(addr, &tag).await?;
+    let admin = tenant.token.clone();
+    let (inactive, _) = create_principal_with_password(
+        addr,
+        &admin,
+        &tenant.slug,
+        "human",
+        "NB1 Inactive Principal",
+        USER_PASSWORD,
+    )
+    .await?;
+    let inactive_external = inactive.id.to_external();
+    transition_principal(addr, &admin, &inactive_external, "suspended")
+        .await?
+        .assert_status(200);
+    let missing_high = "usr_01ffff00-0000-7000-8000-000000000001";
+    assert!(inactive_external.as_str() > "usr_01a2");
+    let response = create_delegation_grant(
+        addr,
+        &admin,
+        &json!({
+            "delegator_principal_id": inactive_external,
+            "delegate_principal_id": missing_high,
+            "capabilities": ["space.content.read"],
+            "max_depth": 1,
+            "expires_at": "2035-01-01T00:00:00Z"
+        }),
+    )
+    .await?;
+    response.assert_problem(404, ErrorCode::NotFound);
+    Ok(())
+}

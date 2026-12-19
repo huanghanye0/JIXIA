@@ -200,6 +200,7 @@ proptest! {
     fn pbt_wave2_single_hop_attenuation_and_multi_hop_laws(
         delegator_mask in 0u16..(1u16 << 6),
         grant_mask in 0u16..(1u16 << 6),
+        b_direct_mask in 0u16..(1u16 << 6),
         delegator_status_index in 0u8..3,
         grant_status_index in 0u8..3,
         expired in any::<bool>(),
@@ -215,6 +216,7 @@ proptest! {
         ];
         let mut delegator_caps = BTreeSet::new();
         let mut grant_caps = Vec::new();
+        let mut b_direct = BTreeSet::new();
         for (index, raw) in universe.iter().enumerate() {
             let bit = 1u16 << index;
             if delegator_mask & bit != 0 {
@@ -222,6 +224,9 @@ proptest! {
             }
             if grant_mask & bit != 0 {
                 grant_caps.push(cap(raw));
+            }
+            if b_direct_mask & bit != 0 {
+                b_direct.insert(cap(raw));
             }
         }
         let now = ts("2026-06-01T00:00:00Z");
@@ -262,6 +267,8 @@ proptest! {
         {
             prop_assert!(effective.is_empty());
         }
+        let first_hop = effective.clone();
+        let second_grant_caps: BTreeSet<CapabilityId> = grant_caps.iter().cloned().collect();
         let second = grant(
             "22",
             human(),
@@ -270,14 +277,23 @@ proptest! {
             DelegationGrantStatus::Active,
             ts("2026-07-01T00:00:00Z"),
         );
-        let empty_delegate_direct = BTreeSet::new();
-        let multi_hop = attenuated_capabilities(
+        let second_hop = attenuated_capabilities(&second, &b_direct, PrincipalStatus::Active, now);
+        let expected_second: BTreeSet<CapabilityId> =
+            second_grant_caps.intersection(&b_direct).cloned().collect();
+        prop_assert_eq!(&second_hop, &expected_second);
+        prop_assert!(second_hop.is_subset(&b_direct));
+        let mut would_be_recursive_direct = b_direct.clone();
+        would_be_recursive_direct.extend(first_hop.iter().cloned());
+        let recursive_model = attenuated_capabilities(
             &second,
-            &empty_delegate_direct,
+            &would_be_recursive_direct,
             PrincipalStatus::Active,
             now,
         );
-        prop_assert!(multi_hop.is_empty());
+        for delegated_only in first_hop.difference(&b_direct) {
+            prop_assert!(!second_hop.contains(delegated_only));
+            prop_assert!(recursive_model.contains(delegated_only));
+        }
     }
 }
 

@@ -1,13 +1,13 @@
 use crate::auth::AuthenticatedSession;
 use crate::pdp::{
-    check_scope_manager, evaluate_pdp, load_principal, load_space_context, now_from_db,
+    authorize_authz_check_caller, evaluate_pdp, load_principal, load_space_context, now_from_db,
     scope_audit_target, write_governance_deny, write_require_approval, GovernanceDenyRequest,
     NewApprovalAudit, PrincipalSnapshot,
 };
 use crate::{DbPools, KernelError};
 use jixia_contracts::{
     AuditDecision, AuthzCheckRequest, AuthzDecisionResponse, Decision, ErrorCode, ReasonCode,
-    ResourceScope,
+    ResourceScope, SpaceStatus,
 };
 
 fn forbidden(detail: &'static str) -> KernelError {
@@ -37,6 +37,7 @@ pub async fn check_authorization(
         tx.rollback().await?;
         return Err(not_found("scope not found"));
     }
+    let mut target_space_deleted = false;
     match &request.scope {
         ResourceScope::Tenant { .. } => {}
         ResourceScope::Organization {
@@ -67,6 +68,7 @@ pub async fn check_authorization(
                 tx.rollback().await?;
                 return Err(not_found("space not found"));
             }
+            target_space_deleted = space.status == SpaceStatus::Deleted;
         }
     }
     let Some(target) = load_principal(tx.executor(), tenant_id, request.principal_id).await? else {
@@ -76,15 +78,16 @@ pub async fn check_authorization(
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let now = now_from_db(tx.executor()).await?;
     if target.id != actor {
-        let (allowed, reason) = check_scope_manager(
+        let decision = authorize_authz_check_caller(
             tx.executor(),
             tenant_id,
             &actor_snapshot,
             &request.scope,
+            target_space_deleted,
             now,
         )
         .await?;
-        if !allowed {
+        if !decision.allowed {
             tx.rollback().await?;
             write_governance_deny(
                 pools,
@@ -94,8 +97,8 @@ pub async fn check_authorization(
                     action: "authz.check",
                     resource_kind: "authorization",
                     resource_id: None,
-                    reason_code: reason,
-                    delegated_by_principal_id: None,
+                    reason_code: decision.reason_code,
+                    delegated_by_principal_id: decision.delegated_by_principal_id,
                 },
             )
             .await?;

@@ -485,23 +485,26 @@ pub(crate) async fn evaluate_pdp(
     })
 }
 
-pub(crate) async fn check_scope_manager(
+pub(crate) struct ScopeManagerDecision {
+    pub allowed: bool,
+    pub reason_code: &'static str,
+    pub delegated_by_principal_id: Option<PrincipalId>,
+}
+
+async fn evaluate_capability_decision(
     conn: &mut PgConnection,
     tenant_id: TenantId,
     actor: &PrincipalSnapshot,
+    capability_id: &CapabilityId,
     scope: &ResourceScope,
     now: UtcTimestamp,
-) -> Result<(bool, &'static str), KernelError> {
-    if is_tenant_admin_active(&mut *conn, tenant_id, actor.id).await? {
-        return Ok((true, "authz.allow"));
-    }
-    let capability = builtin_capability(jixia_domain_authz::catalog::DELEGATION_GRANT_MANAGE)?;
-    let evaluation = evaluate_pdp(&mut *conn, tenant_id, actor, &capability, scope, now).await?;
-    match evaluation.decision {
-        Decision::Allow => Ok((true, "authz.allow")),
-        Decision::Deny(_) => Ok((false, evaluation.reason_code)),
-        Decision::RequireApproval => Ok((false, "authz.capability_not_granted")),
-    }
+) -> Result<ScopeManagerDecision, KernelError> {
+    let evaluation = evaluate_pdp(&mut *conn, tenant_id, actor, capability_id, scope, now).await?;
+    Ok(ScopeManagerDecision {
+        allowed: matches!(evaluation.decision, Decision::Allow),
+        reason_code: evaluation.reason_code,
+        delegated_by_principal_id: evaluation.delegated_by_principal_id,
+    })
 }
 
 pub(crate) async fn is_tenant_delegation_manager(
@@ -509,9 +512,45 @@ pub(crate) async fn is_tenant_delegation_manager(
     tenant_id: TenantId,
     actor: &PrincipalSnapshot,
     now: UtcTimestamp,
-) -> Result<(bool, &'static str), KernelError> {
+) -> Result<ScopeManagerDecision, KernelError> {
+    let capability = builtin_capability(jixia_domain_authz::catalog::DELEGATION_GRANT_MANAGE)?;
     let scope = ResourceScope::Tenant { tenant_id };
-    check_scope_manager(&mut *conn, tenant_id, actor, &scope, now).await
+    evaluate_capability_decision(&mut *conn, tenant_id, actor, &capability, &scope, now).await
+}
+
+pub(crate) async fn authorize_authz_check_caller(
+    conn: &mut PgConnection,
+    tenant_id: TenantId,
+    actor: &PrincipalSnapshot,
+    target_scope: &ResourceScope,
+    target_space_deleted: bool,
+    now: UtcTimestamp,
+) -> Result<ScopeManagerDecision, KernelError> {
+    let capability = builtin_capability(jixia_domain_authz::catalog::AUTHZ_DECISION_CHECK)?;
+    let caller_scope = if target_space_deleted {
+        match target_scope {
+            ResourceScope::Space {
+                tenant_id,
+                organization_id,
+                ..
+            } => ResourceScope::Organization {
+                tenant_id: *tenant_id,
+                organization_id: *organization_id,
+            },
+            other => other.clone(),
+        }
+    } else {
+        target_scope.clone()
+    };
+    evaluate_capability_decision(
+        &mut *conn,
+        tenant_id,
+        actor,
+        &capability,
+        &caller_scope,
+        now,
+    )
+    .await
 }
 
 pub(crate) fn scope_audit_target(scope: &ResourceScope) -> (&'static str, Option<uuid::Uuid>) {

@@ -8,7 +8,7 @@ use crate::outbox::{
 };
 use crate::pdp::{
     is_tenant_delegation_manager, now_from_db, write_governance_deny, GovernanceDenyRequest,
-    PrincipalSnapshot,
+    PrincipalSnapshot, ScopeManagerDecision,
 };
 use crate::records::{delegation_grant_from_row, delegation_grant_from_row_with_kinds};
 use crate::{DbPools, KernelError};
@@ -123,14 +123,21 @@ async fn lock_principal_pair(
     delegate_principal_id: PrincipalId,
 ) -> Result<(), KernelError> {
     let (first, second) = ordered_principal_ids(delegator_principal_id, delegate_principal_id);
-    for principal_id in [first, second] {
-        let locked = lock_principal_for_share(&mut *conn, tenant_id, principal_id).await?;
-        let Some((kind, status)) = locked else {
+    let first_locked = lock_principal_for_share(&mut *conn, tenant_id, first).await?;
+    let second_locked = lock_principal_for_share(&mut *conn, tenant_id, second).await?;
+    let locked_rows = [(first, first_locked), (second, second_locked)];
+    for (principal_id, locked) in locked_rows {
+        let Some((kind, _)) = locked else {
             return Err(not_found("principal not found"));
         };
         if kind != principal_id.kind() {
             return Err(not_found("principal not found"));
         }
+    }
+    for (_, locked) in locked_rows {
+        let Some((_, status)) = locked else {
+            return Err(not_found("principal not found"));
+        };
         if status != PrincipalStatus::Active {
             return Err(conflict("principal is not active"));
         }
@@ -150,8 +157,9 @@ pub async fn list_delegation_grants(
     let mut tx = pools.begin_tenant_tx(context).await?;
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let now = now_from_db(tx.executor()).await?;
-    let (sees_all, _) =
+    let manager =
         is_tenant_delegation_manager(tx.executor(), tenant_id, &actor_snapshot, now).await?;
+    let sees_all = manager.allowed;
     let fetch_limit = i64::from(limit.value()) + 1;
     let rows = sqlx::query(
         "SELECT g.id::text AS id_text, g.tenant_id::text AS tenant_text, \
@@ -241,11 +249,15 @@ pub async fn create_delegation_grant(
     }
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let authorized = if request.delegator_principal_id == actor {
-        (true, "authz.allow")
+        ScopeManagerDecision {
+            allowed: true,
+            reason_code: "authz.allow",
+            delegated_by_principal_id: None,
+        }
     } else {
         is_tenant_delegation_manager(tx.executor(), tenant_id, &actor_snapshot, now).await?
     };
-    if !authorized.0 {
+    if !authorized.allowed {
         tx.rollback().await?;
         write_governance_deny(
             pools,
@@ -255,8 +267,8 @@ pub async fn create_delegation_grant(
                 action: "delegation_grant.create",
                 resource_kind: "delegation_grant",
                 resource_id: None,
-                reason_code: authorized.1,
-                delegated_by_principal_id: None,
+                reason_code: authorized.reason_code,
+                delegated_by_principal_id: authorized.delegated_by_principal_id,
             },
         )
         .await?;
@@ -316,7 +328,7 @@ pub async fn create_delegation_grant(
         tx.executor(),
         tenant_id,
         actor,
-        None,
+        authorized.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_DELEGATION_GRANT_CREATED,
             entity_type: EntityType::DelegationGrant,
@@ -360,11 +372,15 @@ pub async fn get_delegation_grant(
     let now = now_from_db(tx.executor()).await?;
     let is_party = actor == grant.delegator_principal_id || actor == grant.delegate_principal_id;
     let allowed = if is_party {
-        (true, "authz.allow")
+        ScopeManagerDecision {
+            allowed: true,
+            reason_code: "authz.allow",
+            delegated_by_principal_id: None,
+        }
     } else {
         is_tenant_delegation_manager(tx.executor(), tenant_id, &actor_snapshot, now).await?
     };
-    if !allowed.0 {
+    if !allowed.allowed {
         tx.rollback().await?;
         write_governance_deny(
             pools,
@@ -374,8 +390,8 @@ pub async fn get_delegation_grant(
                 action: "delegation_grant.read",
                 resource_kind: "delegation_grant",
                 resource_id: Some(grant.id.as_uuid()),
-                reason_code: allowed.1,
-                delegated_by_principal_id: None,
+                reason_code: allowed.reason_code,
+                delegated_by_principal_id: allowed.delegated_by_principal_id,
             },
         )
         .await?;
@@ -402,11 +418,15 @@ pub async fn revoke_delegation_grant(
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let now = now_from_db(tx.executor()).await?;
     let allowed = if actor == grant.delegator_principal_id {
-        (true, "authz.allow")
+        ScopeManagerDecision {
+            allowed: true,
+            reason_code: "authz.allow",
+            delegated_by_principal_id: None,
+        }
     } else {
         is_tenant_delegation_manager(tx.executor(), tenant_id, &actor_snapshot, now).await?
     };
-    if !allowed.0 {
+    if !allowed.allowed {
         tx.rollback().await?;
         write_governance_deny(
             pools,
@@ -416,8 +436,8 @@ pub async fn revoke_delegation_grant(
                 action: "delegation_grant.revoke",
                 resource_kind: "delegation_grant",
                 resource_id: Some(grant.id.as_uuid()),
-                reason_code: allowed.1,
-                delegated_by_principal_id: None,
+                reason_code: allowed.reason_code,
+                delegated_by_principal_id: allowed.delegated_by_principal_id,
             },
         )
         .await?;
@@ -470,7 +490,7 @@ pub async fn revoke_delegation_grant(
         tx.executor(),
         tenant_id,
         actor,
-        None,
+        allowed.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_DELEGATION_GRANT_REVOKED,
             entity_type: EntityType::DelegationGrant,

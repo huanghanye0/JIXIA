@@ -151,14 +151,9 @@ async fn resolve_create_scope(
             let organization_id = request
                 .organization_id
                 .ok_or_else(|| validation_failed("organization_id is required"))?;
-            let status = organization_status(&mut *conn, tenant_id, organization_id)
+            organization_status(&mut *conn, tenant_id, organization_id)
                 .await?
                 .ok_or_else(|| not_found("organization not found"))?;
-            if status == OrganizationStatus::Archived {
-                return Err(conflict(
-                    "archived organization cannot receive new resources",
-                ));
-            }
             Ok(ResourceScope::Organization {
                 tenant_id,
                 organization_id,
@@ -171,14 +166,9 @@ async fn resolve_create_scope(
             let space_id = request
                 .space_id
                 .ok_or_else(|| validation_failed("space_id is required"))?;
-            let status = organization_status(&mut *conn, tenant_id, organization_id)
+            organization_status(&mut *conn, tenant_id, organization_id)
                 .await?
                 .ok_or_else(|| not_found("organization not found"))?;
-            if status == OrganizationStatus::Archived {
-                return Err(conflict(
-                    "archived organization cannot receive new resources",
-                ));
-            }
             let row = sqlx::query(
                 "SELECT organization_id::text AS organization_text, status \
                  FROM core.spaces WHERE tenant_id=$1 AND id=$2",
