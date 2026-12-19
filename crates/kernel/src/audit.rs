@@ -9,13 +9,6 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 const DENIED_AUDIT_RESOURCE_KIND: &str = "authorization";
 
-pub struct DeniedActionAudit<'a> {
-    pub action: &'a str,
-    pub resource_kind: &'a str,
-    pub resource_id: Option<uuid::Uuid>,
-    pub reason_code: &'a str,
-}
-
 pub struct GovernanceDenyAudit<'a> {
     pub action: &'a str,
     pub resource_kind: &'a str,
@@ -278,28 +271,6 @@ impl PgDeniedAuditSink {
                 delegated_by_principal_id: None,
             },
             correlation_id: record.correlation_id,
-        })
-        .await
-    }
-
-    pub async fn persist_denied_action(
-        &self,
-        tenant_id: TenantId,
-        actor_principal_id: Option<PrincipalId>,
-        audit: DeniedActionAudit<'_>,
-        correlation_id: UuidString,
-    ) -> Result<AuditLogId, KernelError> {
-        self.write(DeniedRecord {
-            tenant_id,
-            actor_principal_id,
-            audit: GovernanceDenyAudit {
-                action: audit.action,
-                resource_kind: audit.resource_kind,
-                resource_id: audit.resource_id,
-                reason_code: audit.reason_code,
-                delegated_by_principal_id: None,
-            },
-            correlation_id,
         })
         .await
     }

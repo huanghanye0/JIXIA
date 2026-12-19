@@ -2,27 +2,30 @@ use crate::auth::storage::{
     find_organization, lock_organization_status_for_share, lock_principal_for_share,
 };
 use crate::auth::{decode, encode, AuthService, AuthenticatedSession};
-use crate::guard::{
-    deny_request, DeniedContext, GuardDecision, Wave1Guard, REASON_SPACE_NOT_VISIBLE,
-};
 use crate::idempotency::{persist, replay, IdempotencyRequest, StoredResponse};
 use crate::locks::acquire_business_lock;
 use crate::outbox::{
-    record_allowed_write, AllowedWrite, EVENT_PERMISSION_CREATED, EVENT_ROLE_ASSIGNMENT_CREATED,
-    EVENT_ROLE_CREATED, EVENT_ROLE_PERMISSION_CREATED, EVENT_ROLE_PERMISSION_DELETED,
-    EVENT_ROLE_UPDATED,
+    record_allowed_write_attributed, AllowedWrite, EVENT_PERMISSION_CREATED,
+    EVENT_ROLE_ASSIGNMENT_CREATED, EVENT_ROLE_CREATED, EVENT_ROLE_PERMISSION_CREATED,
+    EVENT_ROLE_PERMISSION_DELETED, EVENT_ROLE_UPDATED,
 };
+use crate::pdp::{enforce_pep, now_from_db, BatchPdpEvaluator, PepRequest, PrincipalSnapshot};
 use crate::space_service::{find_space, lock_space_status_for_share};
 use crate::{DbPools, KernelError};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
-    validate_scope_fields, CursorEntity, EntityType, ErrorCode, EventOperation, KeysetCursor,
-    ListResponse, OrganizationId, OrganizationStatus, PageLimit, PatchField, Permission,
-    PermissionCreateRequest, PermissionId, PrincipalId, PrincipalRoleAssignment, PrincipalStatus,
-    Role, RoleAssignmentCreateRequest, RoleAssignmentId, RoleCreateRequest, RoleId,
-    RolePermissionBindRequest, RoleUpdateRequest, ScopeKind, Space, SpaceId, SpaceStatus, TenantId,
-    UtcTimestamp,
+    validate_scope_fields, CursorEntity, Decision, EntityType, ErrorCode, EventOperation,
+    KeysetCursor, ListResponse, OrganizationId, OrganizationStatus, PageLimit, PatchField,
+    Permission, PermissionCreateRequest, PermissionId, PrincipalId, PrincipalRoleAssignment,
+    PrincipalStatus, ResourceScope, Role, RoleAssignmentCreateRequest, RoleAssignmentId,
+    RoleCreateRequest, RoleId, RolePermissionBindRequest, RoleUpdateRequest, ScopeKind, Space,
+    SpaceId, SpaceStatus, TenantId, UtcTimestamp,
 };
+use jixia_domain_authz::catalog::{
+    PERMISSION_MANAGE, PERMISSION_READ, ROLE_ASSIGNMENT_MANAGE, ROLE_ASSIGNMENT_READ, ROLE_MANAGE,
+    ROLE_PERMISSION_MANAGE, ROLE_PERMISSION_READ, ROLE_READ,
+};
+use jixia_domain_authz::ChunkedVisiblePage;
 use jixia_domain_identity::{
     is_reserved_tenant_admin_role, parse_risk_level, parse_scope_kind, risk_level_as_str,
     scope_kind_as_str, validate_assignment_against_role, validate_name,
@@ -309,51 +312,18 @@ async fn resolve_role_space_for_read(
     Ok(Some(space))
 }
 
-async fn role_read_decision(
-    conn: &mut sqlx::PgConnection,
-    tenant_id: TenantId,
-    actor: PrincipalId,
-    role: &Role,
-    space: Option<&Space>,
-) -> Result<GuardDecision, KernelError> {
+fn role_scope(tenant_id: TenantId, role: &Role) -> Result<ResourceScope, KernelError> {
     match role.scope_kind {
-        ScopeKind::Tenant => Wave1Guard::require_tenant_admin(conn, tenant_id, actor).await,
-        ScopeKind::Organization => {
-            let organization_id = role.organization_id.ok_or(KernelError::Crypto)?;
-            Wave1Guard::require_tenant_admin_or_org_active_member(
-                conn,
-                tenant_id,
-                organization_id,
-                actor,
-            )
-            .await
-        }
-        ScopeKind::Space => {
-            let space = space.ok_or(KernelError::Crypto)?;
-            if Wave1Guard::can_read_space(conn, tenant_id, actor, space).await? {
-                Ok(GuardDecision::Allowed)
-            } else {
-                Ok(GuardDecision::Denied {
-                    reason_code: REASON_SPACE_NOT_VISIBLE,
-                })
-            }
-        }
-    }
-}
-
-async fn role_write_decision(
-    conn: &mut sqlx::PgConnection,
-    tenant_id: TenantId,
-    actor: PrincipalId,
-    role: &Role,
-) -> Result<GuardDecision, KernelError> {
-    match role.scope_kind {
-        ScopeKind::Tenant => Wave1Guard::require_tenant_admin(conn, tenant_id, actor).await,
-        ScopeKind::Organization | ScopeKind::Space => {
-            let organization_id = role.organization_id.ok_or(KernelError::Crypto)?;
-            Wave1Guard::require_tenant_admin_or_org_manager(conn, tenant_id, organization_id, actor)
-                .await
-        }
+        ScopeKind::Tenant => Ok(ResourceScope::Tenant { tenant_id }),
+        ScopeKind::Organization => Ok(ResourceScope::Organization {
+            tenant_id,
+            organization_id: role.organization_id.ok_or(KernelError::Crypto)?,
+        }),
+        ScopeKind::Space => Ok(ResourceScope::Space {
+            tenant_id,
+            organization_id: role.organization_id.ok_or(KernelError::Crypto)?,
+            space_id: role.space_id.ok_or(KernelError::Crypto)?,
+        }),
     }
 }
 
@@ -365,64 +335,73 @@ pub async fn list_roles(
 ) -> Result<ListResponse<Role>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
-    let is_admin = Wave1Guard::is_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    let fetch_limit = i64::from(limit.value()) + 1;
-    let rows = sqlx::query(
-        "SELECT r.id::text AS id_text, r.tenant_id::text AS tenant_text, r.scope_kind, \
-         r.organization_id::text AS organization_text, r.space_id::text AS space_text, \
-         r.name, r.description, r.created_at, r.updated_at \
-         FROM core.roles r \
-         WHERE r.tenant_id=$1 \
-           AND ($2::uuid IS NULL OR r.id < $2::uuid) \
-           AND NOT (r.scope_kind='space' AND EXISTS ( \
-                SELECT 1 FROM core.spaces sd \
-                WHERE sd.tenant_id=r.tenant_id AND sd.id=r.space_id AND sd.status='deleted')) \
-           AND ($3::boolean OR ( \
-                (r.scope_kind='organization' AND EXISTS ( \
-                    SELECT 1 FROM core.organization_memberships m \
-                    WHERE m.tenant_id=r.tenant_id AND m.organization_id=r.organization_id \
-                      AND m.principal_id=$4 AND m.status='active')) \
-                OR (r.scope_kind='space' AND EXISTS ( \
-                    SELECT 1 FROM core.spaces s \
-                    WHERE s.tenant_id=r.tenant_id AND s.id=r.space_id AND s.status <> 'deleted' \
-                      AND (s.visibility='public' \
-                        OR (s.visibility='organization' AND EXISTS ( \
-                            SELECT 1 FROM core.organization_memberships m \
-                            WHERE m.tenant_id=s.tenant_id AND m.organization_id=s.organization_id \
-                              AND m.principal_id=$4 AND m.status='active')) \
-                        OR (s.visibility='private' AND ( \
-                            EXISTS (SELECT 1 FROM core.space_memberships sm \
-                              WHERE sm.tenant_id=s.tenant_id AND sm.space_id=s.id \
-                                AND sm.principal_id=$4 AND sm.status='active') \
-                            OR EXISTS (SELECT 1 FROM core.organization_memberships m \
-                              WHERE m.tenant_id=s.tenant_id AND m.organization_id=s.organization_id \
-                                AND m.principal_id=$4 AND m.status='active' \
-                                AND m.member_role IN ('owner','admin')))))))) \
-           ) \
-         ORDER BY r.id DESC LIMIT $5",
-    )
-    .bind(tenant_id.as_uuid())
-    .bind(cursor.map(|value| value.id()))
-    .bind(is_admin)
-    .bind(actor.as_uuid())
-    .bind(fetch_limit)
-    .fetch_all(tx.executor())
-    .await?;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in &rows {
-        items.push(role_from_row(row)?);
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let now = now_from_db(tx.executor()).await?;
+    let mut evaluator =
+        BatchPdpEvaluator::new(tx.executor(), tenant_id, &actor_snapshot, ROLE_READ, now).await?;
+    let limit_usize = limit.value() as usize;
+    let chunk = i64::from(limit.value()) + 20;
+    let mut last_id = cursor.map(|value| value.id());
+    let mut page = ChunkedVisiblePage::new(limit_usize);
+    loop {
+        let rows = sqlx::query(
+            "SELECT r.id::text AS id_text, r.tenant_id::text AS tenant_text, r.scope_kind, \
+             r.organization_id::text AS organization_text, r.space_id::text AS space_text, \
+             r.name, r.description, r.created_at, r.updated_at \
+             FROM core.roles r \
+             WHERE r.tenant_id=$1::core.jixia_uuidv7 \
+               AND ($2::uuid IS NULL OR r.id < $2::uuid) \
+               AND NOT (r.scope_kind='space' AND EXISTS ( \
+                    SELECT 1 FROM core.spaces sd \
+                    WHERE sd.tenant_id=r.tenant_id AND sd.id=r.space_id AND sd.status='deleted')) \
+             ORDER BY r.id DESC LIMIT $3",
+        )
+        .bind(tenant_id.as_uuid())
+        .bind(last_id)
+        .bind(chunk)
+        .fetch_all(tx.executor())
+        .await?;
+        if rows.is_empty() {
+            break;
+        }
+        let fetched = rows.len();
+        let mut roles = Vec::with_capacity(fetched);
+        let mut space_ids = Vec::new();
+        for row in &rows {
+            let role = role_from_row(row)?;
+            last_id = Some(role.id.as_uuid());
+            if let Some(space_id) = role.space_id {
+                space_ids.push(space_id);
+            }
+            roles.push(role);
+        }
+        evaluator
+            .load_chunk(tx.executor(), &space_ids, None)
+            .await?;
+        for role in roles {
+            let scope = role_scope(tenant_id, &role)?;
+            let evaluation = evaluator.evaluate_scope(&scope)?;
+            if matches!(evaluation.decision, Decision::Allow) && !page.push(role) {
+                break;
+            }
+        }
+        if page.has_more_visible() {
+            break;
+        }
+        if fetched < usize::try_from(chunk).unwrap_or(usize::MAX) {
+            break;
+        }
     }
-    let next_cursor = if rows.len() > limit.value() as usize {
-        items.truncate(limit.value() as usize);
-        let last = items.last().ok_or(KernelError::Crypto)?;
+    let (visible, has_more_visible) = page.into_parts();
+    let next_cursor = if has_more_visible {
+        let last = visible.last().ok_or(KernelError::Crypto)?;
         Some(KeysetCursor::new(CursorEntity::Role, last.id.as_uuid())?.encode())
     } else {
         None
     };
     tx.commit().await?;
-    Ok(ListResponse::new(items, next_cursor))
+    Ok(ListResponse::new(visible, next_cursor))
 }
 
 pub async fn create_role(
@@ -442,54 +421,51 @@ pub async fn create_role(
         request.space_id,
     )?;
     let mut tx = pools.begin_tenant_tx(context).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let mut organization_id: Option<OrganizationId> = None;
     let mut resolved_space: Option<Space> = None;
-    match request.scope_kind {
+    let authz = match request.scope_kind {
         ScopeKind::Tenant => {
-            let decision =
-                Wave1Guard::require_tenant_admin(tx.executor(), tenant_id, actor).await?;
-            if let GuardDecision::Denied { reason_code } = decision {
-                return Err(deny_request(
-                    pools,
-                    tx,
-                    actor,
-                    DeniedContext {
-                        action: "role.create",
-                        resource_kind: "role",
-                        resource_id: None,
-                        reason_code,
-                    },
-                )
-                .await?);
-            }
+            let (returned_tx, granted) = enforce_pep(
+                pools,
+                tx,
+                PepRequest {
+                    actor: &actor_snapshot,
+                    capability_raw: ROLE_MANAGE,
+                    action: "role.create",
+                    resource_kind: "role",
+                    resource_id: None,
+                    scope: ResourceScope::Tenant { tenant_id },
+                },
+            )
+            .await?;
+            tx = returned_tx;
+            granted
         }
         ScopeKind::Organization => {
             let requested_org = request.organization_id.ok_or(KernelError::Crypto)?;
             let organization = find_organization(tx.executor(), requested_org)
                 .await?
                 .ok_or_else(|| not_found("organization not found"))?;
-            let decision = Wave1Guard::require_tenant_admin_or_org_manager(
-                tx.executor(),
-                tenant_id,
-                organization.id,
-                actor,
+            let (returned_tx, granted) = enforce_pep(
+                pools,
+                tx,
+                PepRequest {
+                    actor: &actor_snapshot,
+                    capability_raw: ROLE_MANAGE,
+                    action: "role.create",
+                    resource_kind: "organization",
+                    resource_id: Some(organization.id.as_uuid()),
+                    scope: ResourceScope::Organization {
+                        tenant_id,
+                        organization_id: organization.id,
+                    },
+                },
             )
             .await?;
-            if let GuardDecision::Denied { reason_code } = decision {
-                return Err(deny_request(
-                    pools,
-                    tx,
-                    actor,
-                    DeniedContext {
-                        action: "role.create",
-                        resource_kind: "organization",
-                        resource_id: Some(organization.id.as_uuid()),
-                        reason_code,
-                    },
-                )
-                .await?);
-            }
+            tx = returned_tx;
             organization_id = Some(organization.id);
+            granted
         }
         ScopeKind::Space => {
             let requested_org = request.organization_id.ok_or(KernelError::Crypto)?;
@@ -503,31 +479,29 @@ pub async fn create_role(
             if space.organization_id != requested_org {
                 return Err(validation_failed("space does not belong to organization"));
             }
-            let decision = Wave1Guard::require_tenant_admin_or_org_manager(
-                tx.executor(),
-                tenant_id,
-                space.organization_id,
-                actor,
+            let (returned_tx, granted) = enforce_pep(
+                pools,
+                tx,
+                PepRequest {
+                    actor: &actor_snapshot,
+                    capability_raw: ROLE_MANAGE,
+                    action: "role.create",
+                    resource_kind: "space",
+                    resource_id: Some(space.id.as_uuid()),
+                    scope: ResourceScope::Space {
+                        tenant_id,
+                        organization_id: space.organization_id,
+                        space_id: space.id,
+                    },
+                },
             )
             .await?;
-            if let GuardDecision::Denied { reason_code } = decision {
-                return Err(deny_request(
-                    pools,
-                    tx,
-                    actor,
-                    DeniedContext {
-                        action: "role.create",
-                        resource_kind: "space",
-                        resource_id: Some(space.id.as_uuid()),
-                        reason_code,
-                    },
-                )
-                .await?);
-            }
+            tx = returned_tx;
             organization_id = Some(space.organization_id);
             resolved_space = Some(space);
+            granted
         }
-    }
+    };
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -596,10 +570,11 @@ pub async fn create_role(
     let role = find_role(tx.executor(), tenant_id, role_id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ROLE_CREATED,
             entity_type: EntityType::Role,
@@ -634,28 +609,26 @@ pub async fn get_role(
 ) -> Result<Role, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     let role = find_role(tx.executor(), tenant_id, role_id)
         .await?
         .ok_or_else(|| not_found("role not found"))?;
-    let space = resolve_role_space_for_read(tx.executor(), tenant_id, &role).await?;
-    let decision =
-        role_read_decision(tx.executor(), tenant_id, actor, &role, space.as_ref()).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "role.read",
-                resource_kind: "role",
-                resource_id: Some(role.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let _space = resolve_role_space_for_read(tx.executor(), tenant_id, &role).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let scope = role_scope(tenant_id, &role)?;
+    let (tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ROLE_READ,
+            action: "role.read",
+            resource_kind: "role",
+            resource_id: Some(role.id.as_uuid()),
+            scope,
+        },
+    )
+    .await?;
     tx.commit().await?;
     Ok(role)
 }
@@ -676,21 +649,21 @@ pub async fn update_role(
         .await?
         .ok_or_else(|| not_found("role not found"))?;
     let _resolved_space = resolve_role_space_for_read(tx.executor(), tenant_id, &role).await?;
-    let decision = role_write_decision(tx.executor(), tenant_id, actor, &role).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "role.update",
-                resource_kind: "role",
-                resource_id: Some(role.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let role_resource_scope = role_scope(tenant_id, &role)?;
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ROLE_MANAGE,
+            action: "role.update",
+            resource_kind: "role",
+            resource_id: Some(role.id.as_uuid()),
+            scope: role_resource_scope,
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -745,10 +718,11 @@ pub async fn update_role(
     let updated = find_role(tx.executor(), tenant_id, locked.id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ROLE_UPDATED,
             entity_type: EntityType::Role,
@@ -784,7 +758,21 @@ pub async fn list_permissions(
 ) -> Result<ListResponse<Permission>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let mut tx = pools.begin_tenant_tx(context).await?;
+    let tx = pools.begin_tenant_tx(context).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: PERMISSION_READ,
+            action: "permission.list",
+            resource_kind: "permission",
+            resource_id: None,
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let fetch_limit = i64::from(limit.value()) + 1;
     let rows = sqlx::query(
         "SELECT id::text AS id_text, tenant_id::text AS tenant_text, capability_id, \
@@ -823,22 +811,21 @@ pub async fn create_permission(
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
     let actor = context.actor_principal_id();
-    let mut tx = pools.begin_tenant_tx(context).await?;
-    let decision = Wave1Guard::require_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "permission.create",
-                resource_kind: "permission",
-                resource_id: None,
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let tx = pools.begin_tenant_tx(context).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: PERMISSION_MANAGE,
+            action: "permission.create",
+            resource_kind: "permission",
+            resource_id: None,
+            scope: ResourceScope::Tenant { tenant_id },
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -871,10 +858,11 @@ pub async fn create_permission(
     .await
     .map_err(|error| unique_violation(error, "permission capability_id already exists"))?;
     let permission = permission_from_row(&row)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_PERMISSION_CREATED,
             entity_type: EntityType::Permission,
@@ -909,28 +897,26 @@ pub async fn list_role_permissions(
 ) -> Result<ListResponse<Permission>, KernelError> {
     let context = session.context.clone();
     let tenant_id = context.tenant_id();
-    let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
     let role = find_role(tx.executor(), tenant_id, role_id)
         .await?
         .ok_or_else(|| not_found("role not found"))?;
-    let space = resolve_role_space_for_read(tx.executor(), tenant_id, &role).await?;
-    let decision =
-        role_read_decision(tx.executor(), tenant_id, actor, &role, space.as_ref()).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "role_permission.list",
-                resource_kind: "role",
-                resource_id: Some(role.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let _space = resolve_role_space_for_read(tx.executor(), tenant_id, &role).await?;
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let role_resource_scope = role_scope(tenant_id, &role)?;
+    let (mut tx, _authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ROLE_PERMISSION_READ,
+            action: "role_permission.list",
+            resource_kind: "role",
+            resource_id: Some(role.id.as_uuid()),
+            scope: role_resource_scope,
+        },
+    )
+    .await?;
     let rows = sqlx::query(
         "SELECT p.id::text AS id_text, p.tenant_id::text AS tenant_text, p.capability_id, \
          p.risk_level, p.description, p.created_at, p.updated_at \
@@ -967,21 +953,21 @@ pub async fn bind_role_permission(
         .await?
         .ok_or_else(|| not_found("role not found"))?;
     let _resolved_space = resolve_role_space_for_read(tx.executor(), tenant_id, &role).await?;
-    let decision = role_write_decision(tx.executor(), tenant_id, actor, &role).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "role_permission.bind",
-                resource_kind: "role",
-                resource_id: Some(role.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let role_resource_scope = role_scope(tenant_id, &role)?;
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ROLE_PERMISSION_MANAGE,
+            action: "role_permission.bind",
+            resource_kind: "role",
+            resource_id: Some(role.id.as_uuid()),
+            scope: role_resource_scope,
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -1013,10 +999,11 @@ pub async fn bind_role_permission(
     .execute(tx.executor())
     .await
     .map_err(|error| unique_violation(error, "permission already bound to role"))?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ROLE_PERMISSION_CREATED,
             entity_type: EntityType::Role,
@@ -1060,21 +1047,21 @@ pub async fn unbind_role_permission(
         .await?
         .ok_or_else(|| not_found("role not found"))?;
     let _resolved_space = resolve_role_space_for_read(tx.executor(), tenant_id, &role).await?;
-    let decision = role_write_decision(tx.executor(), tenant_id, actor, &role).await?;
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "role_permission.unbind",
-                resource_kind: "role",
-                resource_id: Some(role.id.as_uuid()),
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let role_resource_scope = role_scope(tenant_id, &role)?;
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ROLE_PERMISSION_MANAGE,
+            action: "role_permission.unbind",
+            resource_kind: "role",
+            resource_id: Some(role.id.as_uuid()),
+            scope: role_resource_scope,
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if replay(
         tx.executor(),
@@ -1113,10 +1100,11 @@ pub async fn unbind_role_permission(
     if deleted.is_none() {
         return Err(not_found("role permission binding not found"));
     }
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ROLE_PERMISSION_DELETED,
             entity_type: EntityType::Role,
@@ -1154,50 +1142,96 @@ pub async fn list_role_assignments(
     let tenant_id = context.tenant_id();
     let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
-    let is_admin = Wave1Guard::is_tenant_admin(tx.executor(), tenant_id, actor).await?;
-    let fetch_limit = i64::from(limit.value()) + 1;
-    let rows = sqlx::query(
-        "SELECT a.id::text AS id_text, a.tenant_id::text AS tenant_text, \
-         a.principal_id::text AS principal_text, p.kind AS principal_kind, \
-         a.role_id::text AS role_text, a.scope_kind, \
-         a.organization_id::text AS organization_text, a.space_id::text AS space_text, \
-         a.created_at \
-         FROM core.principal_role_assignments a \
-         LEFT JOIN core.principals p ON p.tenant_id=a.tenant_id AND p.id=a.principal_id \
-         WHERE a.tenant_id=$1 \
-           AND ($2::uuid IS NULL OR a.id < $2::uuid) \
-           AND NOT (a.space_id IS NOT NULL AND EXISTS ( \
-                SELECT 1 FROM core.spaces sd \
-                WHERE sd.tenant_id=a.tenant_id AND sd.id=a.space_id AND sd.status='deleted')) \
-           AND ($3::boolean \
-                OR a.principal_id=$4 \
-                OR (a.scope_kind IN ('organization','space') AND EXISTS ( \
-                    SELECT 1 FROM core.organization_memberships m \
-                    WHERE m.tenant_id=a.tenant_id AND m.principal_id=$4 \
-                      AND m.organization_id=a.organization_id \
-                      AND m.status='active' AND m.member_role IN ('owner','admin')))) \
-         ORDER BY a.id DESC LIMIT $5",
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let now = now_from_db(tx.executor()).await?;
+    let mut evaluator = BatchPdpEvaluator::new(
+        tx.executor(),
+        tenant_id,
+        &actor_snapshot,
+        ROLE_ASSIGNMENT_READ,
+        now,
     )
-    .bind(tenant_id.as_uuid())
-    .bind(cursor.map(|value| value.id()))
-    .bind(is_admin)
-    .bind(actor.as_uuid())
-    .bind(fetch_limit)
-    .fetch_all(tx.executor())
     .await?;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in &rows {
-        items.push(assignment_from_row(row)?);
+    let limit_usize = limit.value() as usize;
+    let chunk = i64::from(limit.value()) + 20;
+    let mut last_id = cursor.map(|value| value.id());
+    let mut page = ChunkedVisiblePage::new(limit_usize);
+    loop {
+        let rows = sqlx::query(
+            "SELECT a.id::text AS id_text, a.tenant_id::text AS tenant_text, \
+             a.principal_id::text AS principal_text, p.kind AS principal_kind, \
+             a.role_id::text AS role_text, a.scope_kind, \
+             a.organization_id::text AS organization_text, a.space_id::text AS space_text, \
+             a.created_at \
+             FROM core.principal_role_assignments a \
+             LEFT JOIN core.principals p ON p.tenant_id=a.tenant_id AND p.id=a.principal_id \
+             WHERE a.tenant_id=$1::core.jixia_uuidv7 \
+               AND ($2::uuid IS NULL OR a.id < $2::uuid) \
+               AND NOT (a.space_id IS NOT NULL AND EXISTS ( \
+                    SELECT 1 FROM core.spaces sd \
+                    WHERE sd.tenant_id=a.tenant_id AND sd.id=a.space_id AND sd.status='deleted')) \
+             ORDER BY a.id DESC LIMIT $3",
+        )
+        .bind(tenant_id.as_uuid())
+        .bind(last_id)
+        .bind(chunk)
+        .fetch_all(tx.executor())
+        .await?;
+        if rows.is_empty() {
+            break;
+        }
+        let fetched = rows.len();
+        let mut assignments = Vec::with_capacity(fetched);
+        let mut space_ids = Vec::new();
+        for row in &rows {
+            let assignment = assignment_from_row(row)?;
+            last_id = Some(assignment.id.as_uuid());
+            if let Some(space_id) = assignment.space_id {
+                space_ids.push(space_id);
+            }
+            assignments.push(assignment);
+        }
+        evaluator
+            .load_chunk(tx.executor(), &space_ids, None)
+            .await?;
+        for assignment in assignments {
+            let scope = match assignment.scope_kind {
+                ScopeKind::Tenant => ResourceScope::Tenant { tenant_id },
+                ScopeKind::Organization => ResourceScope::Organization {
+                    tenant_id,
+                    organization_id: assignment.organization_id.ok_or(KernelError::Crypto)?,
+                },
+                ScopeKind::Space => ResourceScope::Space {
+                    tenant_id,
+                    organization_id: assignment.organization_id.ok_or(KernelError::Crypto)?,
+                    space_id: assignment.space_id.ok_or(KernelError::Crypto)?,
+                },
+            };
+            let visible = if assignment.principal_id == actor {
+                !evaluator.has_explicit_deny(&scope)?
+            } else {
+                matches!(evaluator.evaluate_scope(&scope)?.decision, Decision::Allow)
+            };
+            if visible && !page.push(assignment) {
+                break;
+            }
+        }
+        if page.has_more_visible() {
+            break;
+        }
+        if fetched < usize::try_from(chunk).unwrap_or(usize::MAX) {
+            break;
+        }
     }
-    let next_cursor = if rows.len() > limit.value() as usize {
-        items.truncate(limit.value() as usize);
-        let last = items.last().ok_or(KernelError::Crypto)?;
+    let (visible, has_more_visible) = page.into_parts();
+    let next_cursor = if has_more_visible {
+        let last = visible.last().ok_or(KernelError::Crypto)?;
         Some(KeysetCursor::new(CursorEntity::RoleAssignment, last.id.as_uuid())?.encode())
     } else {
         None
     };
     tx.commit().await?;
-    Ok(ListResponse::new(items, next_cursor))
+    Ok(ListResponse::new(visible, next_cursor))
 }
 
 pub async fn create_role_assignment(
@@ -1216,35 +1250,51 @@ pub async fn create_role_assignment(
         request.space_id,
     )?;
     let mut tx = pools.begin_tenant_tx(context).await?;
-    let decision = match request.scope_kind {
-        ScopeKind::Tenant => {
-            Wave1Guard::require_tenant_admin(tx.executor(), tenant_id, actor).await?
-        }
-        ScopeKind::Organization | ScopeKind::Space => {
+    let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
+    let grant_scope = match request.scope_kind {
+        ScopeKind::Tenant => ResourceScope::Tenant { tenant_id },
+        ScopeKind::Organization => {
             let organization_id = request.organization_id.ok_or(KernelError::Crypto)?;
-            Wave1Guard::require_tenant_admin_or_org_manager(
-                tx.executor(),
+            let organization = find_organization(tx.executor(), organization_id)
+                .await?
+                .ok_or_else(|| not_found("organization not found"))?;
+            ResourceScope::Organization {
+                tenant_id,
+                organization_id: organization.id,
+            }
+        }
+        ScopeKind::Space => {
+            let organization_id = request.organization_id.ok_or(KernelError::Crypto)?;
+            let space_id = request.space_id.ok_or(KernelError::Crypto)?;
+            let space = find_space(tx.executor(), tenant_id, space_id)
+                .await?
+                .ok_or_else(|| not_found("space not found"))?;
+            if space.status == SpaceStatus::Deleted {
+                return Err(not_found("space not found"));
+            }
+            if space.organization_id != organization_id {
+                return Err(validation_failed("space does not belong to organization"));
+            }
+            ResourceScope::Space {
                 tenant_id,
                 organization_id,
-                actor,
-            )
-            .await?
+                space_id,
+            }
         }
     };
-    if let GuardDecision::Denied { reason_code } = decision {
-        return Err(deny_request(
-            pools,
-            tx,
-            actor,
-            DeniedContext {
-                action: "role_assignment.create",
-                resource_kind: "role_assignment",
-                resource_id: None,
-                reason_code,
-            },
-        )
-        .await?);
-    }
+    let (mut tx, authz) = enforce_pep(
+        pools,
+        tx,
+        PepRequest {
+            actor: &actor_snapshot,
+            capability_raw: ROLE_ASSIGNMENT_MANAGE,
+            action: "role_assignment.create",
+            resource_kind: "role_assignment",
+            resource_id: None,
+            scope: grant_scope,
+        },
+    )
+    .await?;
     let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
@@ -1376,10 +1426,11 @@ pub async fn create_role_assignment(
     let assignment = find_assignment(tx.executor(), tenant_id, assignment_id)
         .await?
         .ok_or(KernelError::Crypto)?;
-    record_allowed_write(
+    record_allowed_write_attributed(
         tx.executor(),
         tenant_id,
         actor,
+        authz.delegated_by_principal_id,
         AllowedWrite {
             event_type: EVENT_ROLE_ASSIGNMENT_CREATED,
             entity_type: EntityType::RoleAssignment,
