@@ -258,6 +258,39 @@ fn fixture(arguments: &[&str]) -> TestResult<()> {
     Ok(())
 }
 
+fn fixture_deadlock_count() -> TestResult<i64> {
+    let _guard = match FIXTURE_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let output = Command::new("cargo")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .args([
+            "run",
+            "--quiet",
+            "-p",
+            "jixia-kernel",
+            "--example",
+            "wave0_fixture",
+            "--",
+            "deadlock-count",
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "deadlock-count fixture failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("DEADLOCK_COUNT="))
+        .ok_or("missing DEADLOCK_COUNT output")?;
+    Ok(value.parse::<i64>()?)
+}
+
 fn system_auth() -> String {
     format!(
         "Bearer {}",
@@ -4615,7 +4648,7 @@ async fn run_state_gate_guards_regression(addr: SocketAddr) -> TestResult<()> {
         }
     }
 
-    // Concurrent policy PATCH requests must merge under FOR UPDATE without lost updates.
+    // Concurrent policy PATCH requests must merge under FOR NO KEY UPDATE without lost updates.
     let policy_org = create_org(
         addr,
         &token,
@@ -4692,6 +4725,354 @@ async fn run_state_gate_guards_regression(addr: SocketAddr) -> TestResult<()> {
             "space.content.write",
             "round {round}"
         );
+    }
+    Ok(())
+}
+
+async fn setup_registration_tenant(
+    addr: SocketAddr,
+    tag: &str,
+) -> TestResult<(String, String, String)> {
+    let slug = unique(&format!("wave1-{tag}"));
+    let admin_email = email(&format!("wave1-{tag}-admin"));
+    let created =
+        create_tenant_with_admin(addr, &slug, "Deadlock Regression Tenant", &admin_email).await?;
+    let tenant_external = created.tenant.id.to_external();
+    let login_response = login(addr, &slug, &admin_email, ADMIN_PASSWORD).await?;
+    login_response.assert_status(200);
+    let session: AuthSessionResponse = login_response.parse();
+    let admin_token = session.access_token;
+    let patch_response = request(
+        addr,
+        "PATCH",
+        "/api/v1/tenant",
+        Some(&admin_token),
+        Some(&ascii_key("deadlock-tenant-patch")),
+        Some(&json!({"allow_self_registration": true})),
+    )
+    .await?;
+    patch_response.assert_status(200);
+    Ok((slug, tenant_external, admin_token))
+}
+
+async fn register_deadlock_human(
+    addr: SocketAddr,
+    slug: &str,
+    tag: &str,
+    round: usize,
+) -> TestResult<AuthSessionResponse> {
+    let user_email = email(&format!("wave1-{tag}-human-{round}"));
+    let registered = register(
+        addr,
+        slug,
+        &user_email,
+        &format!("Deadlock Human {tag} {round}"),
+        None,
+    )
+    .await?;
+    registered.assert_status(201);
+    Ok(registered.parse())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave1_concurrency_revoke_credential_vs_principal_revocation() {
+    if !configured() {
+        return;
+    }
+    let server = start_server().await.expect("start live HTTP server");
+    let addr = server.addr;
+    let outcome = run_revoke_credential_vs_principal_revocation(addr).await;
+    server.stop().await;
+    if let Err(error) = outcome {
+        panic!("wave1 revoke credential vs principal revocation race failed: {error}");
+    }
+}
+
+async fn run_revoke_credential_vs_principal_revocation(addr: SocketAddr) -> TestResult<()> {
+    let (slug, tenant_external, admin_token) =
+        setup_registration_tenant(addr, "deadlock-a").await?;
+    let baseline_deadlocks = fixture_deadlock_count()?;
+    let mut failures: Vec<String> = Vec::new();
+    let mut five_xx = 0usize;
+    for round in 0..3usize {
+        let session = register_deadlock_human(addr, &slug, "deadlock-a", round).await?;
+        let principal_external = session.principal.id.to_external();
+        let user_token = session.access_token;
+        let credentials_response = request(
+            addr,
+            "GET",
+            &format!("/api/v1/principals/{principal_external}/credentials"),
+            Some(&user_token),
+            None,
+            None,
+        )
+        .await?;
+        credentials_response.assert_status(200);
+        let credentials: ListResponse<Credential> = credentials_response.parse();
+        let credential = credentials
+            .items
+            .iter()
+            .find(|credential| credential.status == jixia_contracts::CredentialStatus::Active)
+            .ok_or("missing active human credential")?;
+        let credential_external = credential.id.to_external();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let transition_token = admin_token.clone();
+        let transition_path = format!("/api/v1/principals/{principal_external}/transitions");
+        let transition_barrier = Arc::clone(&barrier);
+        let transition_task = tokio::spawn(async move {
+            transition_barrier.wait().await;
+            transition(addr, &transition_token, &transition_path, "revoked", None).await
+        });
+        let revoke_token = user_token.clone();
+        let revoke_path = format!(
+            "/api/v1/principals/{principal_external}/credentials/{credential_external}/revoke"
+        );
+        let revoke_barrier = Arc::clone(&barrier);
+        let revoke_task = tokio::spawn(async move {
+            revoke_barrier.wait().await;
+            request(
+                addr,
+                "POST",
+                &revoke_path,
+                Some(revoke_token.as_str()),
+                None,
+                None,
+            )
+            .await
+        });
+        let transition_response = transition_task.await??;
+        let revoke_response = revoke_task.await??;
+        if transition_response.status >= 500 || transition_response.status != 200 {
+            if transition_response.status >= 500 {
+                five_xx += 1;
+            }
+            failures.push(format!(
+                "round {round} transition returned {}: {}",
+                transition_response.status,
+                transition_response.text()
+            ));
+        } else if transition_response.json()["status"] != "revoked" {
+            failures.push(format!("round {round} transition did not revoke principal"));
+        }
+        match revoke_response.status {
+            200 => {}
+            401 => {
+                revoke_response.assert_problem(401, ErrorCode::Unauthenticated);
+            }
+            409 => {
+                revoke_response.assert_problem(409, ErrorCode::InvalidStateTransition);
+            }
+            other => {
+                if other >= 500 {
+                    five_xx += 1;
+                }
+                failures.push(format!(
+                    "round {round} self revoke returned {other}: {}",
+                    revoke_response.text()
+                ));
+            }
+        }
+        if let Err(error) = fixture(&[
+            "verify-human-revocation",
+            &tenant_external,
+            &principal_external,
+        ]) {
+            failures.push(format!("round {round} human revocation fixture: {error}"));
+        }
+        if let Err(error) = fixture(&[
+            "verify-active-credential-count",
+            &tenant_external,
+            &principal_external,
+            "0",
+        ]) {
+            failures.push(format!("round {round} active credential fixture: {error}"));
+        }
+    }
+    let after_deadlocks = fixture_deadlock_count()?;
+    let deadlock_delta = after_deadlocks - baseline_deadlocks;
+    if deadlock_delta != 0 {
+        failures.push(format!(
+            "postgres deadlock counter increased by {deadlock_delta}"
+        ));
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "http_5xx={five_xx} deadlock_delta={deadlock_delta} {}",
+            failures.join("; ")
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave1_concurrency_personal_org_writes_vs_principal_revocation() {
+    if !configured() {
+        return;
+    }
+    let server = start_server().await.expect("start live HTTP server");
+    let addr = server.addr;
+    let outcome = run_personal_org_writes_vs_principal_revocation(addr).await;
+    server.stop().await;
+    if let Err(error) = outcome {
+        panic!("wave1 personal org writes vs principal revocation race failed: {error}");
+    }
+}
+
+async fn run_personal_org_writes_vs_principal_revocation(addr: SocketAddr) -> TestResult<()> {
+    let (slug, tenant_external, admin_token) =
+        setup_registration_tenant(addr, "deadlock-b").await?;
+    let baseline_deadlocks = fixture_deadlock_count()?;
+    let mut failures: Vec<String> = Vec::new();
+    let mut five_xx = 0usize;
+    for round in 0..3usize {
+        let session = register_deadlock_human(addr, &slug, "deadlock-b", round).await?;
+        let principal_external = session.principal.id.to_external();
+        let personal_org = session
+            .personal_organization
+            .as_ref()
+            .ok_or("missing personal organization")?
+            .id;
+        let personal_org_external = personal_org.to_external();
+        let user_token = session.access_token;
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let transition_token = admin_token.clone();
+        let transition_path = format!("/api/v1/principals/{principal_external}/transitions");
+        let transition_barrier = Arc::clone(&barrier);
+        let transition_task = tokio::spawn(async move {
+            transition_barrier.wait().await;
+            transition(addr, &transition_token, &transition_path, "revoked", None).await
+        });
+        let patch_token = user_token.clone();
+        let patch_path = format!("/api/v1/organizations/{personal_org_external}");
+        let patch_barrier = Arc::clone(&barrier);
+        let patch_name = format!("Race Updated Personal Org {round}");
+        let patch_task = tokio::spawn(async move {
+            patch_barrier.wait().await;
+            request(
+                addr,
+                "PATCH",
+                &patch_path,
+                Some(patch_token.as_str()),
+                None,
+                Some(&json!({"name": patch_name})),
+            )
+            .await
+        });
+        let space_token = user_token.clone();
+        let space_barrier = Arc::clone(&barrier);
+        let space_slug = unique(&format!("deadlock-space-{round}"));
+        let space_task = tokio::spawn(async move {
+            space_barrier.wait().await;
+            request(
+                addr,
+                "POST",
+                "/api/v1/spaces",
+                Some(space_token.as_str()),
+                None,
+                Some(&json!({
+                    "organization_id": personal_org.to_external(),
+                    "slug": space_slug,
+                    "name": "Race Personal Space",
+                    "visibility": "private",
+                })),
+            )
+            .await
+        });
+        let transition_response = transition_task.await??;
+        let patch_response = patch_task.await??;
+        let space_response = space_task.await??;
+        if transition_response.status != 200 || transition_response.status >= 500 {
+            if transition_response.status >= 500 {
+                five_xx += 1;
+            }
+            failures.push(format!(
+                "round {round} transition returned {}: {}",
+                transition_response.status,
+                transition_response.text()
+            ));
+        } else if transition_response.json()["status"] != "revoked" {
+            failures.push(format!("round {round} transition did not revoke principal"));
+        }
+        match patch_response.status {
+            200 => {
+                assert_eq!(
+                    patch_response.json()["status"],
+                    "active",
+                    "round {round} personal org patch returned 200 with terminal status: {}",
+                    patch_response.text()
+                );
+            }
+            401 => {
+                patch_response.assert_problem(401, ErrorCode::Unauthenticated);
+            }
+            409 => {
+                patch_response.assert_problem(409, ErrorCode::Conflict);
+            }
+            other => {
+                if other >= 500 {
+                    five_xx += 1;
+                }
+                failures.push(format!(
+                    "round {round} personal org patch returned {other}: {}",
+                    patch_response.text()
+                ));
+            }
+        }
+        match space_response.status {
+            201 => {
+                assert_eq!(
+                    space_response.json()["status"],
+                    "active",
+                    "round {round} space create returned terminal status: {}",
+                    space_response.text()
+                );
+            }
+            401 => {
+                space_response.assert_problem(401, ErrorCode::Unauthenticated);
+            }
+            409 => {
+                space_response.assert_problem(409, ErrorCode::Conflict);
+            }
+            other => {
+                if other >= 500 {
+                    five_xx += 1;
+                }
+                failures.push(format!(
+                    "round {round} space create returned {other}: {}",
+                    space_response.text()
+                ));
+            }
+        }
+        if let Err(error) = fixture(&[
+            "verify-human-revocation",
+            &tenant_external,
+            &principal_external,
+        ]) {
+            failures.push(format!("round {round} human revocation fixture: {error}"));
+        }
+        if let Err(error) = fixture(&[
+            "verify-active-credential-count",
+            &tenant_external,
+            &principal_external,
+            "0",
+        ]) {
+            failures.push(format!("round {round} active credential fixture: {error}"));
+        }
+    }
+    let after_deadlocks = fixture_deadlock_count()?;
+    let deadlock_delta = after_deadlocks - baseline_deadlocks;
+    if deadlock_delta != 0 {
+        failures.push(format!(
+            "postgres deadlock counter increased by {deadlock_delta}"
+        ));
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "http_5xx={five_xx} deadlock_delta={deadlock_delta} {}",
+            failures.join("; ")
+        )
+        .into());
     }
     Ok(())
 }

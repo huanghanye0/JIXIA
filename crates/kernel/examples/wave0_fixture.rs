@@ -493,6 +493,14 @@ async fn run(
                 .into());
             }
         }
+        ["deadlock-count"] => {
+            let deadlocks: i64 = sqlx::query_scalar(
+                "SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()",
+            )
+            .fetch_one(&mut *connection)
+            .await?;
+            println!("DEADLOCK_COUNT={deadlocks}");
+        }
         _ => return Err("unsupported fixture command".into()),
     }
     Ok(())

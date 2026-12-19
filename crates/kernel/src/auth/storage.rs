@@ -100,7 +100,7 @@ pub(crate) async fn lock_principal_status_for_update(
     id: PrincipalId,
 ) -> Result<Option<PrincipalStatus>, KernelError> {
     let raw: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM core.principals WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+        "SELECT status FROM core.principals WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE",
     )
     .bind(tenant_id.as_uuid())
     .bind(id.as_uuid())
@@ -157,7 +157,7 @@ pub(crate) async fn lock_organization_status_for_update(
     id: OrganizationId,
 ) -> Result<Option<OrganizationStatus>, KernelError> {
     let raw: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM core.organizations WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+        "SELECT status FROM core.organizations WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE",
     )
     .bind(tenant_id.as_uuid())
     .bind(id.as_uuid())

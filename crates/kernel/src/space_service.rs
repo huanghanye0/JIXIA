@@ -112,7 +112,7 @@ async fn lock_space_status_for_update(
     space_id: SpaceId,
 ) -> Result<Option<SpaceStatus>, KernelError> {
     let raw: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM core.spaces WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+        "SELECT status FROM core.spaces WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE",
     )
     .bind(tenant_id.as_uuid())
     .bind(space_id.as_uuid())
@@ -148,7 +148,7 @@ async fn lock_space_policy_for_update(
     policy_id: SpacePolicyId,
 ) -> Result<Option<SpacePolicy>, KernelError> {
     let locked: Option<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT id FROM core.space_policies WHERE tenant_id=$1 AND space_id=$2 AND id=$3 FOR UPDATE",
+        "SELECT id FROM core.space_policies WHERE tenant_id=$1 AND space_id=$2 AND id=$3 FOR NO KEY UPDATE",
     )
     .bind(tenant_id.as_uuid())
     .bind(space_id.as_uuid())
@@ -1095,7 +1095,7 @@ pub async fn put_space_configuration(
         "SELECT id::text AS id_text, tenant_id::text AS tenant_text, \
          space_id::text AS space_text, version, require_approval_for_high_risk, \
          allow_agent_autonomy, created_at, updated_at \
-         FROM core.space_configurations WHERE tenant_id=$1 AND space_id=$2 FOR UPDATE",
+         FROM core.space_configurations WHERE tenant_id=$1 AND space_id=$2 FOR NO KEY UPDATE",
     )
     .bind(tenant_id.as_uuid())
     .bind(space.id.as_uuid())

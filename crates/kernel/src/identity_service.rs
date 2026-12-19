@@ -1322,7 +1322,7 @@ pub async fn revoke_credential(
     let row = sqlx::query(
         "SELECT id::text AS id_text, tenant_id::text AS tenant_text, credential_kind, status, \
          expires_at, revoked_at, created_at FROM core.principal_credentials \
-         WHERE tenant_id=$1 AND principal_id=$2 AND id=$3 FOR UPDATE",
+         WHERE tenant_id=$1 AND principal_id=$2 AND id=$3 FOR NO KEY UPDATE",
     )
     .bind(tenant_id.as_uuid())
     .bind(target.id.as_uuid())
