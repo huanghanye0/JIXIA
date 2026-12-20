@@ -1003,6 +1003,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jixia-domain-events"
+version = "0.1.0"
+dependencies = [
+ "jixia-contracts",
+ "jixia-kernel-boundary",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "jixia-domain-identity"
 version = "0.1.0"
 dependencies = [
@@ -1042,6 +1052,7 @@ dependencies = [
  "jixia-contracts",
  "jixia-domain-audit",
  "jixia-domain-authz",
+ "jixia-domain-events",
  "jixia-domain-identity",
  "jixia-domain-resources",
  "jixia-domain-space",

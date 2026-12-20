@@ -17,6 +17,7 @@ jixia-domain-space = { path = "../domain-space" }
 jixia-domain-authz = { path = "../domain-authz" }
 jixia-domain-audit = { path = "../domain-audit" }
 jixia-domain-resources = { path = "../domain-resources" }
+jixia-domain-events = { path = "../domain-events" }
 sqlx.workspace = true
 jiff.workspace = true
 jiff-sqlx.workspace = true

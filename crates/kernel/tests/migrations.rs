@@ -49,7 +49,7 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
         sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'runtime'")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(runtime_tables, 3, "runtime table count");
+    assert_eq!(runtime_tables, 4, "runtime table count");
     let public_tables: i64 =
         sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
             .fetch_one(&pool)
@@ -68,7 +68,7 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
         sqlx::query_scalar("SELECT count(*) FROM jixia_meta._sqlx_migrations")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(applied_migrations, 3, "all migrations recorded once");
+    assert_eq!(applied_migrations, 4, "all migrations recorded once");
 
     let tables_without_force_rls: i64 = sqlx::query_scalar(
         "SELECT count(*) \
@@ -237,7 +237,65 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
     )
     .fetch_one(&pool)
     .await?;
-    assert_eq!(runtime_function_count, 0);
+    assert_eq!(runtime_function_count, 4, "runtime function count");
+
+    let runtime_function_names: String = sqlx::query_scalar(
+        "SELECT string_agg(p.proname, ',' ORDER BY p.proname) \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'runtime'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        runtime_function_names,
+        "outbox_dispatch_tenants,outbox_next_due_at,outbox_retention_tenants,prune_dispatched_outbox",
+        "runtime outbox function set"
+    );
+
+    let outbox_functions_hardened: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'runtime' \
+           AND p.prosecdef \
+           AND pg_get_userbyid(p.proowner) = 'jixia_outbox_worker' \
+           AND 'search_path=pg_catalog' = ANY(p.proconfig)",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        outbox_functions_hardened, 4,
+        "runtime functions must be SECURITY DEFINER owned by jixia_outbox_worker with pg_catalog search_path"
+    );
+
+    let runtime_public_function_grants: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl \
+         WHERE n.nspname = 'runtime' AND acl.grantee = 0",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        runtime_public_function_grants, 0,
+        "PUBLIC must not execute runtime functions"
+    );
+
+    let app_executable_runtime_functions: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'runtime' \
+           AND has_function_privilege('jixia_app', p.oid, 'EXECUTE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        app_executable_runtime_functions, 4,
+        "jixia_app must execute all four outbox runtime functions"
+    );
 
     let public_function_grants: i64 = sqlx::query_scalar(
         "SELECT count(*) \
@@ -306,6 +364,160 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert_eq!(approval_privileges, (true, true, true, false, false));
+
+    let receipt_policy_ok: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_policies \
+         WHERE schemaname = 'runtime' \
+           AND tablename = 'outbox_consumer_receipts' \
+           AND policyname = 'outbox_consumer_receipts_tenant_isolation' \
+           AND position('app.current_tenant_id' IN coalesce(qual, '')) > 0 \
+           AND position('app.current_tenant_id' IN coalesce(with_check, '')) > 0",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        receipt_policy_ok, 1,
+        "outbox consumer receipts tenant policy"
+    );
+
+    let receipt_constraint_names: String = sqlx::query_scalar(
+        "SELECT string_agg(conname, ',' ORDER BY conname) \
+         FROM pg_constraint \
+         WHERE conrelid = 'runtime.outbox_consumer_receipts'::regclass AND contype <> 'n'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        receipt_constraint_names,
+        "outbox_consumer_receipts_consumer_name_check,outbox_consumer_receipts_event_fkey,outbox_consumer_receipts_pkey,outbox_consumer_receipts_tenant_fkey",
+        "outbox_consumer_receipts constraints must match migration 0004"
+    );
+
+    let worker_role_flags: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolcanlogin \
+         FROM pg_roles WHERE rolname = 'jixia_outbox_worker'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        worker_role_flags,
+        (false, true, false, false, false),
+        "jixia_outbox_worker role flags"
+    );
+
+    let worker_schema_usage: (bool, bool) = sqlx::query_as(
+        "SELECT has_schema_privilege('jixia_outbox_worker', 'core', 'USAGE'), \
+                has_schema_privilege('jixia_outbox_worker', 'runtime', 'USAGE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(worker_schema_usage, (true, true));
+
+    let worker_outbox_privileges: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('jixia_outbox_worker', 'core.outbox_events', 'SELECT'), \
+                has_table_privilege('jixia_outbox_worker', 'core.outbox_events', 'DELETE'), \
+                has_table_privilege('jixia_outbox_worker', 'core.outbox_events', 'INSERT'), \
+                has_table_privilege('jixia_outbox_worker', 'core.outbox_events', 'UPDATE'), \
+                has_table_privilege('jixia_outbox_worker', 'core.outbox_events', 'TRUNCATE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        worker_outbox_privileges,
+        (true, true, false, false, false),
+        "jixia_outbox_worker outbox privileges must be select and delete only"
+    );
+
+    let worker_receipt_privileges: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('jixia_outbox_worker', 'runtime.outbox_consumer_receipts', 'SELECT'), \
+                has_table_privilege('jixia_outbox_worker', 'runtime.outbox_consumer_receipts', 'DELETE'), \
+                has_table_privilege('jixia_outbox_worker', 'runtime.outbox_consumer_receipts', 'INSERT'), \
+                has_table_privilege('jixia_outbox_worker', 'runtime.outbox_consumer_receipts', 'UPDATE'), \
+                has_table_privilege('jixia_outbox_worker', 'runtime.outbox_consumer_receipts', 'TRUNCATE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        worker_receipt_privileges,
+        (true, true, false, false, false),
+        "jixia_outbox_worker receipt privileges must be select and delete only"
+    );
+
+    let worker_other_privileges: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint \
+         FROM information_schema.tables t \
+         WHERE ((t.table_schema = 'core' AND t.table_name <> 'outbox_events') OR (t.table_schema = 'runtime' AND t.table_name <> 'outbox_consumer_receipts')) \
+           AND ( \
+             has_table_privilege('jixia_outbox_worker', format('%I.%I', t.table_schema, t.table_name), 'SELECT') \
+             OR has_table_privilege('jixia_outbox_worker', format('%I.%I', t.table_schema, t.table_name), 'INSERT') \
+             OR has_table_privilege('jixia_outbox_worker', format('%I.%I', t.table_schema, t.table_name), 'UPDATE') \
+             OR has_table_privilege('jixia_outbox_worker', format('%I.%I', t.table_schema, t.table_name), 'DELETE') \
+             OR has_table_privilege('jixia_outbox_worker', format('%I.%I', t.table_schema, t.table_name), 'TRUNCATE') \
+             OR has_table_privilege('jixia_outbox_worker', format('%I.%I', t.table_schema, t.table_name), 'REFERENCES') \
+             OR has_table_privilege('jixia_outbox_worker', format('%I.%I', t.table_schema, t.table_name), 'TRIGGER') \
+           )",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        worker_other_privileges, 0,
+        "jixia_outbox_worker may only access outbox_events and outbox_consumer_receipts"
+    );
+
+    let worker_core_lookup_execute: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'core' \
+           AND p.proname IN ('lookup_tenant_by_slug', 'lookup_tenant_by_id') \
+           AND has_function_privilege('jixia_outbox_worker', p.oid, 'EXECUTE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        worker_core_lookup_execute, 0,
+        "jixia_outbox_worker must not execute core lookup functions"
+    );
+
+    let receipt_app_privileges: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('jixia_app', 'runtime.outbox_consumer_receipts', 'SELECT'), \
+                has_table_privilege('jixia_app', 'runtime.outbox_consumer_receipts', 'INSERT'), \
+                has_table_privilege('jixia_app', 'runtime.outbox_consumer_receipts', 'UPDATE'), \
+                has_table_privilege('jixia_app', 'runtime.outbox_consumer_receipts', 'DELETE'), \
+                has_table_privilege('jixia_app', 'runtime.outbox_consumer_receipts', 'TRUNCATE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        receipt_app_privileges,
+        (true, true, false, false, false),
+        "jixia_app receipt privileges must be select and insert only"
+    );
+
+    let public_receipt_privileges: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_class c \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl \
+         WHERE n.nspname = 'runtime' AND c.relname = 'outbox_consumer_receipts' AND acl.grantee = 0",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        public_receipt_privileges, 0,
+        "PUBLIC must not access outbox_consumer_receipts"
+    );
+
+    let app_outbox_delete: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege('jixia_app', 'core.outbox_events', 'DELETE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        !app_outbox_delete,
+        "jixia_app must not delete core.outbox_events directly"
+    );
 
     let public_approval_privileges: i64 = sqlx::query_scalar(
         "SELECT count(*) \
