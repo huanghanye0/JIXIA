@@ -1,4 +1,4 @@
-mod support;
+pub mod support;
 
 use jixia_contracts::{AuthSessionResponse, Tenant};
 use serde_json::json;
@@ -181,6 +181,73 @@ fn invalid_and_partial_environment_configuration_fails_fast() {
         (
             vec![("JIXIA_IDEMPOTENCY_TTL_SECS", "604801")],
             "JIXIA_IDEMPOTENCY_TTL_SECS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_DISPATCHER_ENABLED", "maybe")],
+            "JIXIA_OUTBOX_DISPATCHER_ENABLED",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_DISPATCHER_ENABLED", "")],
+            "JIXIA_OUTBOX_DISPATCHER_ENABLED",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_BATCH_SIZE", "0")],
+            "JIXIA_OUTBOX_BATCH_SIZE",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_BATCH_SIZE", "501")],
+            "JIXIA_OUTBOX_BATCH_SIZE",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_BATCH_SIZE", "not-a-number")],
+            "JIXIA_OUTBOX_BATCH_SIZE",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_MAX_ATTEMPTS", "0")],
+            "JIXIA_OUTBOX_MAX_ATTEMPTS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_MAX_ATTEMPTS", "21")],
+            "JIXIA_OUTBOX_MAX_ATTEMPTS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_BASE_BACKOFF_MS", "99")],
+            "JIXIA_OUTBOX_BASE_BACKOFF_MS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_BASE_BACKOFF_MS", "60001")],
+            "JIXIA_OUTBOX_BASE_BACKOFF_MS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_MAX_BACKOFF_SECS", "0")],
+            "JIXIA_OUTBOX_MAX_BACKOFF_SECS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_MAX_BACKOFF_SECS", "86401")],
+            "JIXIA_OUTBOX_MAX_BACKOFF_SECS",
+        ),
+        (
+            vec![
+                ("JIXIA_OUTBOX_BASE_BACKOFF_MS", "60000"),
+                ("JIXIA_OUTBOX_MAX_BACKOFF_SECS", "1"),
+            ],
+            "JIXIA_OUTBOX_MAX_BACKOFF_SECS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_IDLE_WAIT_MS", "49")],
+            "JIXIA_OUTBOX_IDLE_WAIT_MS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_IDLE_WAIT_MS", "60001")],
+            "JIXIA_OUTBOX_IDLE_WAIT_MS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_RETENTION_INTERVAL_SECS", "59")],
+            "JIXIA_OUTBOX_RETENTION_INTERVAL_SECS",
+        ),
+        (
+            vec![("JIXIA_OUTBOX_RETENTION_INTERVAL_SECS", "86401")],
+            "JIXIA_OUTBOX_RETENTION_INTERVAL_SECS",
         ),
     ];
     for (overrides, expected_name) in cases {

@@ -7,6 +7,7 @@ pub mod config;
 pub mod extract;
 pub mod handlers;
 pub mod middleware;
+pub mod outbox_runtime;
 pub mod problem;
 pub mod server;
 

@@ -32,8 +32,13 @@ JIXIA and external consumers. The Rust contract lives in
 - PBT invariant `pbt_05_event_envelope_hop_limit`.
 
 A consumer producing a derived event increments `hop_count` by one and sets
-`causation_id` to the consumed event's identifier. At `hop_count = 8`, further
-derivation is rejected and the event is dead-lettered.
+`causation_id` to the consumed event's identifier. `enqueue_derived_event`
+locks the parent row with `FOR NO KEY UPDATE`, inherits `correlation_id` and
+rejects derivation at `hop_count = 8` with `INVALID_EVENT` without inserting a
+child row. If the locked parent is still `pending`, it is atomically moved to
+`dead_letter`; already terminal `dispatched` or `dead_letter` parents keep
+their state. Direct inserts with `hop_count = 9` are still rejected by the
+database check with SQLSTATE `23514`.
 
 ## Payload
 
@@ -84,21 +89,50 @@ derivation is rejected and the event is dead-lettered.
    transaction as the business write and the allow audit record.
 2. `status` starts as `pending`; `available_at` controls retry scheduling;
    `attempts` counts delivery attempts.
-3. A dispatcher claims pending rows with `tenant_id` scoped queries, publishes
-   them through the configured transport and updates `status` to `dispatched`
-   with `dispatched_at`.
-4. Failures retry with backoff until the retry budget is exhausted; the row
-   moves to `dead_letter` and is retained permanently for operations.
+3. A dispatcher claims pending rows with `tenant_id` scoped queries using
+   `FOR UPDATE SKIP LOCKED`, publishes them through the configured transport
+   and updates `status` to `dispatched` with `dispatched_at`.
+4. Failures retry with exponential backoff until the retry budget is
+   exhausted; the row moves to `dead_letter` and is retained permanently for
+   operations. Defaults are `max_attempts = 5`, base delay `1000 ms`, maximum
+   delay `3600 s`, and delay is `min(base * 2^(attempts-1), max)`.
 5. Consumers must be idempotent on `event_id` and reject unknown envelope fields
-   and unsupported `event_version` values.
+   and unsupported `event_version` values. `try_claim_consumer_receipt` inserts
+   `(tenant_id, consumer_name, event_id)` into
+   `runtime.outbox_consumer_receipts` with `ON CONFLICT DO NOTHING` inside the
+   consumer transaction; rollback also removes the receipt.
+6. The embedded `apps/server` dispatcher uses the `EventTransport` port. The
+   Phase 1 default `TracingTransport` emits structured envelope metadata only
+   and never logs payload contents, credentials or secrets. External webhooks
+   are deferred to Phase 4.
+
+### Wave 3 delivery state machine and write boundaries
+
+`pending` transitions only to `dispatched` or `dead_letter`; both terminal
+states are irreversible. Both successful and failed delivery attempts
+increment `attempts`. Permanent transport errors, invalid envelopes and
+`event_version != 1` move directly to `dead_letter`; retry-budget exhaustion
+does the same on the final failure. `hop_count` values `0..=8` are deliverable.
+
+All PEP-allowed writes keep their Wave 0 through Wave 2 atomic behavior:
+business row, `authz.allow` audit row and outbox row commit or roll back
+together. Login, logout, registration and system bootstrap remain audit-only
+writes without outbox events. See
+[ADR 0011](../../decisions/0011-outbox-dispatch-and-retention.md).
 
 ## Retention
 
-- Dispatched events are retained for 30 days.
+- Dispatched events are retained for 30 days (`dispatched_at` strictly before
+  `now() - interval '30 days'`), and their consumer receipts are deleted in the
+  same cleanup transaction.
 - Dead-letter events are retained permanently.
-- Pending events remain until dispatched or dead-lettered.
-- Retention rules follow decision D4 and
-  [ADR 0009](../../decisions/0009-archival-retention-and-audit-redaction.md).
+- Pending events remain until dispatched or dead-lettered and are never removed
+  by age.
+- Retention rules follow decision D4,
+  [ADR 0009](../../decisions/0009-archival-retention-and-audit-redaction.md)
+  and [ADR 0011](../../decisions/0011-outbox-dispatch-and-retention.md).
+  Audit log 365-day physical cleanup remains a Wave 4 privileged maintenance
+  procedure; Wave 3 does not mutate append-only audit rows.
 
 ## Versioning
 

@@ -8,6 +8,7 @@ members = [
   "crates/domain-authz",
   "crates/domain-audit",
   "crates/domain-resources",
+  "crates/domain-events",
   "crates/kernel",
   "apps/server",
 ]

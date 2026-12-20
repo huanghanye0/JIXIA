@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::error::Error;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::SocketAddr;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -200,7 +200,86 @@ pub fn spawn_server(
     })
 }
 
+pub struct GracefulStop {
+    pub logs: String,
+    pub success: bool,
+    pub code: Option<i32>,
+}
+
 impl RunningServer {
+    pub fn logs_snapshot(&self) -> String {
+        self.logs
+            .lock()
+            .map(|collected| collected.join("\n"))
+            .unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    pub fn stop_graceful(mut self) -> TestResult<GracefulStop> {
+        let pid = self.child.id().to_string();
+        let kill_status = Command::new("kill").args(["-TERM", &pid]).status()?;
+        if !kill_status.success() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            for reader in self.readers {
+                let _ = reader.join();
+            }
+            return Err(format!("kill -TERM {pid} failed with status {kill_status}").into());
+        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let exit_status: ExitStatus = loop {
+            if let Some(status) = self.child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                for reader in self.readers {
+                    let _ = reader.join();
+                }
+                let text = self
+                    .logs
+                    .lock()
+                    .map(|collected| collected.join("\n"))
+                    .unwrap_or_default();
+                return Err(format!("server did not exit after SIGTERM: {text}").into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        for reader in self.readers {
+            let _ = reader.join();
+        }
+        let logs = self
+            .logs
+            .lock()
+            .map(|collected| collected.join("\n"))
+            .unwrap_or_default();
+        Ok(GracefulStop {
+            logs,
+            success: exit_status.success(),
+            code: exit_status.code(),
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub fn stop_graceful(mut self) -> TestResult<GracefulStop> {
+        let _ = self.child.kill();
+        let exit_status = self.child.wait()?;
+        for reader in self.readers {
+            let _ = reader.join();
+        }
+        let logs = self
+            .logs
+            .lock()
+            .map(|collected| collected.join("\n"))
+            .unwrap_or_default();
+        Ok(GracefulStop {
+            logs,
+            success: exit_status.success(),
+            code: exit_status.code(),
+        })
+    }
+
     pub fn stop(mut self) -> TestResult<String> {
         let _ = self.child.kill();
         let _ = self.child.wait();

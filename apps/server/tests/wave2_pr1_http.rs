@@ -1,4 +1,4 @@
-mod support;
+pub mod support;
 
 use jixia_contracts::{
     AuditDecision, AuthSessionResponse, CursorEntity, DelegationGrant, ErrorCode, KeysetCursor,

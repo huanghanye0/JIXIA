@@ -7,6 +7,14 @@
 #   JIXIA_BOOTSTRAP_TENANT_SLUG, JIXIA_BOOTSTRAP_ADMIN_EMAIL and
 #   JIXIA_BOOTSTRAP_ADMIN_PASSWORD: optional all-or-nothing environment
 #     bootstrap
+#   JIXIA_OUTBOX_DISPATCHER_ENABLED: optional true|false|1|0 (default true)
+#   JIXIA_OUTBOX_BATCH_SIZE: optional integer 1..=500 (default 50)
+#   JIXIA_OUTBOX_MAX_ATTEMPTS: optional integer 1..=20 (default 5)
+#   JIXIA_OUTBOX_BASE_BACKOFF_MS: optional integer 100..=60000 (default 1000)
+#   JIXIA_OUTBOX_MAX_BACKOFF_SECS: optional integer 1..=86400 (default 3600)
+#   JIXIA_OUTBOX_IDLE_WAIT_MS: optional integer 50..=60000 (default 1000)
+#   JIXIA_OUTBOX_RETENTION_INTERVAL_SECS: optional integer 60..=86400
+#     (default 3600); dispatched retention is fixed at 30 days
 services:
   postgres:
     image: postgres:19-alpine3.25

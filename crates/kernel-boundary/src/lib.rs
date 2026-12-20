@@ -103,6 +103,7 @@ impl TenantContext {
 pub enum SystemPurpose {
     Bootstrap,
     TenantProvisioning,
+    OutboxDispatch,
 }
 
 /// Platform context used only by `systemBearerAuth` operations.

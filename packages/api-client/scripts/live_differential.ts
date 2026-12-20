@@ -318,6 +318,7 @@ const serverEnv: NodeJS.ProcessEnv = {
   ...process.env,
   JIXIA_SERVER_ADDR: "127.0.0.1:0",
   JIXIA_LOG: "info",
+  JIXIA_OUTBOX_DISPATCHER_ENABLED: "false",
   MIGRATOR_DATABASE_URL: migratorUrl,
   DATABASE_URL: databaseUrl,
   JIXIA_APP_PASSWORD: appPassword,
