@@ -1,21 +1,15 @@
 use crate::auth::AuthenticatedSession;
 use crate::pdp::{
-    authorize_authz_check_caller, evaluate_pdp, load_principal, load_space_context, now_from_db,
-    scope_audit_target, write_governance_deny, write_require_approval, GovernanceDenyRequest,
-    NewApprovalAudit, PrincipalSnapshot,
+    authorize_authz_check_caller, authz_check_caller_scope, builtin_capability, evaluate_pdp,
+    load_principal, load_space_context, now_from_db, resolve_pep_evaluation, scope_audit_target,
+    write_governance_deny, write_require_approval, GovernanceDenyRequest, NewApprovalAudit,
+    PepEvaluationContext, PrincipalSnapshot,
 };
 use crate::{DbPools, KernelError};
 use jixia_contracts::{
     AuditDecision, AuthzCheckRequest, AuthzDecisionResponse, Decision, ErrorCode, ReasonCode,
     ResourceScope, SpaceStatus,
 };
-
-fn forbidden(detail: &'static str) -> KernelError {
-    KernelError::Request {
-        code: ErrorCode::Forbidden,
-        detail,
-    }
-}
 
 fn not_found(detail: &'static str) -> KernelError {
     KernelError::Request {
@@ -78,7 +72,7 @@ pub async fn check_authorization(
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
     let now = now_from_db(tx.executor()).await?;
     if target.id != actor {
-        let decision = authorize_authz_check_caller(
+        let caller_evaluation = authorize_authz_check_caller(
             tx.executor(),
             tenant_id,
             &actor_snapshot,
@@ -87,23 +81,20 @@ pub async fn check_authorization(
             now,
         )
         .await?;
-        if !decision.allowed {
-            tx.rollback().await?;
-            write_governance_deny(
-                pools,
-                GovernanceDenyRequest {
-                    tenant_id,
-                    actor_principal_id: Some(actor),
-                    action: "authz.check",
-                    resource_kind: "authorization",
-                    resource_id: None,
-                    reason_code: decision.reason_code,
-                    delegated_by_principal_id: decision.delegated_by_principal_id,
-                },
-            )
-            .await?;
-            return Err(forbidden("forbidden"));
-        }
+        let caller_scope = authz_check_caller_scope(&request.scope, target_space_deleted);
+        let caller_capability =
+            builtin_capability(jixia_domain_authz::catalog::AUTHZ_DECISION_CHECK)?;
+        let context = PepEvaluationContext {
+            actor_principal_id: actor,
+            capability_id: &caller_capability,
+            action: "authz.check",
+            resource_kind: "authorization",
+            resource_id: None,
+            scope: &caller_scope,
+        };
+        let (returned_tx, _authz) =
+            resolve_pep_evaluation(pools, tx, &context, caller_evaluation).await?;
+        tx = returned_tx;
     }
     let evaluation = evaluate_pdp(
         tx.executor(),

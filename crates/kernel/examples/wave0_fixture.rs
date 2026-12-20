@@ -2,6 +2,7 @@ use jixia_contracts::{OrganizationId, PermissionId, PrincipalId, RoleId, SpaceId
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, Connection};
 use std::error::Error;
+use std::io::{self, Write};
 use std::str::FromStr;
 
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -642,6 +643,74 @@ async fn run(
             .execute(&mut *connection)
             .await?;
             require_one(result.rows_affected(), "resource")?;
+        }
+        ["verify-approval-request", tenant, actor, action, capability, space, delegated, min_count] =>
+        {
+            let tenant_id = TenantId::parse(tenant)?;
+            let actor_id = PrincipalId::parse(actor)?;
+            let space_id = if *space == "-" {
+                None
+            } else {
+                Some(SpaceId::parse(space)?.as_uuid())
+            };
+            let delegated_id = if *delegated == "-" {
+                None
+            } else {
+                Some(PrincipalId::parse(delegated)?.as_uuid())
+            };
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM runtime.approval_requests ar \
+                 JOIN core.audit_logs a ON a.tenant_id=ar.tenant_id \
+                   AND a.correlation_id=ar.correlation_id \
+                   AND a.decision='require_approval' \
+                   AND a.reason_code=ar.reason_code \
+                   AND a.action=$3 \
+                 JOIN core.outbox_events o ON o.tenant_id=ar.tenant_id \
+                   AND o.correlation_id=ar.correlation_id \
+                   AND o.event_type='approval_request.created' \
+                   AND o.payload->>'entity_id' = ('apr_' || ar.id::text) \
+                 WHERE ar.tenant_id=$1 AND ar.requester_principal_id=$2 \
+                   AND ar.capability_id=$4 AND ar.status='pending' \
+                   AND ar.space_id IS NOT DISTINCT FROM $5::uuid \
+                   AND a.delegated_by_principal_id IS NOT DISTINCT FROM $6::uuid",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(actor_id.as_uuid())
+            .bind(*action)
+            .bind(*capability)
+            .bind(space_id)
+            .bind(delegated_id)
+            .fetch_one(&mut *connection)
+            .await?;
+            let minimum = min_count.parse::<i64>()?;
+            if count < minimum {
+                return Err(format!(
+                    "expected at least {minimum} approved requests for {action}/{capability}, found {count}"
+                )
+                .into());
+            }
+            println!("APPROVAL_REQUEST_VERIFIED={count}");
+        }
+        ["hold-space-lock", tenant, space] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let space_id = SpaceId::parse(space)?;
+            sqlx::query("BEGIN").execute(&mut *connection).await?;
+            let locked: Option<uuid::Uuid> = sqlx::query_scalar(
+                "SELECT id FROM core.spaces WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .fetch_optional(&mut *connection)
+            .await?;
+            if locked.is_none() {
+                sqlx::query("ROLLBACK").execute(&mut *connection).await?;
+                return Err("space not found".into());
+            }
+            println!("SPACE_LOCK_HELD=1");
+            io::stdout().flush()?;
+            let mut line = String::new();
+            let _ = io::stdin().read_line(&mut line)?;
+            sqlx::query("ROLLBACK").execute(&mut *connection).await?;
         }
         ["deadlock-count"] => {
             let deadlocks: i64 = sqlx::query_scalar(

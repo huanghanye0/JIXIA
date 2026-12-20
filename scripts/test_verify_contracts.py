@@ -310,12 +310,68 @@ def check_wave2_domain_boundaries(failures: list[str]) -> None:
                     print(f"NEGATIVE_WAVE2_DOMAIN_REJECTED case={name} rc={result.returncode}")
 
 
+def check_legacy_guard_negative_cases(failures: list[str]) -> None:
+    cases = [
+        (
+            "legacy_guard_module_present",
+            "guard_file",
+            "forbidden legacy guard module exists",
+        ),
+        (
+            "legacy_guard_wave1_token",
+            "Wave1Guard",
+            "forbidden legacy guard token Wave1Guard",
+        ),
+        (
+            "legacy_guard_module_token",
+            "crate::guard",
+            "forbidden legacy guard token crate::guard",
+        ),
+        (
+            "legacy_guard_decision_token",
+            "GuardDecision",
+            "forbidden legacy guard token GuardDecision",
+        ),
+        (
+            "legacy_guard_deny_request_token",
+            "deny_request(",
+            "forbidden legacy guard token deny_request(",
+        ),
+    ]
+    for name, mutation, expected in cases:
+        with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
+            snapshot = copy_snapshot(Path(temp))
+            if mutation == "guard_file":
+                target = snapshot / "crates/kernel/src/guard.rs"
+                target.write_text("pub struct Wave1Guard;\n", encoding="utf-8")
+            else:
+                target = snapshot / "crates/kernel/src/lib.rs"
+                original = target.read_text(encoding="utf-8")
+                target.write_text(
+                    original + f"\n// {mutation}\n",
+                    encoding="utf-8",
+                )
+            result = run_guardrails(snapshot)
+            combined = result.stdout + result.stderr
+            if result.returncode == 0:
+                failures.append(f"{name}: guardrails accepted forbidden legacy guard mutation")
+            elif "Traceback" in combined:
+                failures.append(f"{name}: guardrails crashed instead of recording a controlled failure")
+            elif expected not in result.stdout:
+                failures.append(
+                    f"{name}: expected failure text {expected!r} not reported: {result.stdout[-500:]}"
+                )
+            else:
+                print(f"NEGATIVE_LEGACY_GUARD_REJECTED case={name} rc={result.returncode}")
+
+
 def main() -> int:
     failures: list[str] = []
     check_baseline(failures)
     check_dependency_boundaries(failures)
     check_domain_space_boundaries(failures)
     check_wave2_domain_boundaries(failures)
+    check_legacy_guard_negative_cases(failures)
     for name, mutate in CASES:
         check_negative_case(name, mutate, failures)
     for name, mutate in CASES_0003:
@@ -326,7 +382,7 @@ def main() -> int:
             print(f"  - {failure}")
         return 1
     print(
-        f"NEGATIVE_GUARDRAIL_SUITE_OK cases={len(CASES) + len(CASES_0003)} baseline=valid"
+        f"NEGATIVE_GUARDRAIL_SUITE_OK cases={len(CASES) + len(CASES_0003) + 5} baseline=valid"
     )
     return 0
 

@@ -1675,6 +1675,19 @@ def check_rust_and_deps(failures: list[str]) -> None:
                 boundary_pop_blocks += count
             if rel_path.startswith("crates/kernel/"):
                 kernel_pop_blocks += count
+    legacy_guard_path = ROOT / "crates/kernel/src/guard.rs"
+    if legacy_guard_path.exists():
+        failures.append(
+            "forbidden legacy guard module exists: crates/kernel/src/guard.rs"
+        )
+    legacy_guard_tokens = ("Wave1Guard", "crate::guard", "GuardDecision", "deny_request(")
+    for path in rust_paths:
+        text = path.read_text(encoding="utf-8")
+        for token in legacy_guard_tokens:
+            if token in text:
+                failures.append(
+                    f"forbidden legacy guard token {token} in {rel(path)}"
+                )
     if boundary_pop_blocks < 3:
         failures.append(
             f"kernel-boundary must contain at least 3 compile_fail doctests, found {boundary_pop_blocks}"

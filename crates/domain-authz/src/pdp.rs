@@ -66,11 +66,50 @@ pub fn should_synthesize_high_risk_agent_rule(
     scope_is_space: bool,
     require_approval_for_high_risk: bool,
     risk_level: RiskLevel,
+    otherwise_authorized: bool,
 ) -> bool {
     principal_kind == PrincipalKind::Agent
         && scope_is_space
         && require_approval_for_high_risk
+        && otherwise_authorized
         && matches!(risk_level, RiskLevel::High | RiskLevel::Critical)
+}
+
+#[derive(Debug, Clone)]
+pub struct ChunkedVisiblePage<T> {
+    limit: usize,
+    items: Vec<T>,
+    has_more_visible: bool,
+}
+
+impl<T> ChunkedVisiblePage<T> {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            items: Vec::new(),
+            has_more_visible: false,
+        }
+    }
+
+    /// Returns false when the item exceeds the page limit; the caller must
+    /// stop scanning and never include the overflow object or its identifier
+    /// in a cursor.
+    pub fn push(&mut self, item: T) -> bool {
+        if self.items.len() >= self.limit {
+            self.has_more_visible = true;
+            return false;
+        }
+        self.items.push(item);
+        true
+    }
+
+    pub const fn has_more_visible(&self) -> bool {
+        self.has_more_visible
+    }
+
+    pub fn into_parts(self) -> (Vec<T>, bool) {
+        (self.items, self.has_more_visible)
+    }
 }
 
 pub fn synthesized_high_risk_agent_rule(
@@ -150,4 +189,12 @@ pub fn evaluate_pdp_request(request: &AuthorizationRequest<'_>) -> PeppedEvaluat
 
 pub fn raw_decision(request: &AuthorizationRequest<'_>) -> Decision {
     evaluate(request)
+}
+
+pub fn cursor_anchor<T: Copy>(has_more_visible: bool, visible: &[T]) -> Option<T> {
+    if has_more_visible {
+        visible.last().copied()
+    } else {
+        None
+    }
 }

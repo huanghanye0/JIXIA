@@ -11,10 +11,13 @@ pub const SPACE_CONTENT_READ: &str = "space.content.read";
 pub const SPACE_CONTENT_WRITE: &str = "space.content.write";
 pub const SPACE_CONTENT_PUBLISH: &str = "space.content.publish";
 pub const SPACE_LIFECYCLE_MANAGE: &str = "space.lifecycle.manage";
+pub const SPACE_POLICY_READ: &str = "space.policy.read";
 pub const SPACE_POLICY_MANAGE: &str = "space.policy.manage";
+pub const SPACE_CONFIGURATION_READ: &str = "space.configuration.read";
 pub const SPACE_CONFIGURATION_MANAGE: &str = "space.configuration.manage";
 pub const SPACE_MEMBER_MANAGE: &str = "space.member.manage";
 pub const SPACE_MEMBER_READ: &str = "space.member.read";
+pub const ROLE_ASSIGNMENT_READ: &str = "role.assignment.read";
 pub const ROLE_ASSIGNMENT_MANAGE: &str = "role.assignment.manage";
 pub const DELEGATION_GRANT_MANAGE: &str = "delegation.grant.manage";
 pub const DELEGATION_GRANT_READ: &str = "delegation.grant.read";
@@ -23,12 +26,14 @@ pub const RESOURCE_REGISTRY_READ: &str = "resource.registry.read";
 pub const AUDIT_LOG_READ: &str = "audit.log.read";
 pub const PLATFORM_TENANT_BOOTSTRAP: &str = "platform.tenant.bootstrap";
 pub const ORGANIZATION_READ: &str = "organization.profile.read";
+pub const ORGANIZATION_CREATE: &str = "organization.lifecycle.create";
 pub const ORGANIZATION_LIFECYCLE_MANAGE: &str = "organization.lifecycle.manage";
 pub const PRINCIPAL_IDENTITY_READ: &str = "principal.identity.read";
 pub const PRINCIPAL_IDENTITY_MANAGE: &str = "principal.identity.manage";
 pub const CREDENTIAL_IDENTITY_READ: &str = "credential.identity.read";
 pub const CREDENTIAL_IDENTITY_MANAGE: &str = "credential.identity.manage";
 pub const TENANT_SETTINGS_MANAGE: &str = "tenant.settings.manage";
+pub const TENANT_SETTINGS_READ: &str = "tenant.settings.read";
 pub const MEMBERSHIP_ORGANIZATION_READ: &str = "membership.organization.read";
 pub const MEMBERSHIP_ORGANIZATION_MANAGE: &str = "membership.organization.manage";
 pub const MEMBERSHIP_SPACE_READ: &str = "membership.space.read";
@@ -70,9 +75,19 @@ pub const CAPABILITY_CATALOG: &[CapabilitySpec] = &[
         denied_audit_action: "space.create",
     },
     CapabilitySpec {
+        id: SPACE_POLICY_READ,
+        default_risk: RiskLevel::Low,
+        denied_audit_action: "space_policy.list",
+    },
+    CapabilitySpec {
         id: SPACE_POLICY_MANAGE,
         default_risk: RiskLevel::High,
         denied_audit_action: "space_policy.create",
+    },
+    CapabilitySpec {
+        id: SPACE_CONFIGURATION_READ,
+        default_risk: RiskLevel::Low,
+        denied_audit_action: "space_configuration.read",
     },
     CapabilitySpec {
         id: SPACE_CONFIGURATION_MANAGE,
@@ -88,6 +103,11 @@ pub const CAPABILITY_CATALOG: &[CapabilitySpec] = &[
         id: SPACE_MEMBER_READ,
         default_risk: RiskLevel::Low,
         denied_audit_action: "space_membership.list",
+    },
+    CapabilitySpec {
+        id: ROLE_ASSIGNMENT_READ,
+        default_risk: RiskLevel::Low,
+        denied_audit_action: "role_assignment.list",
     },
     CapabilitySpec {
         id: ROLE_ASSIGNMENT_MANAGE,
@@ -130,6 +150,11 @@ pub const CAPABILITY_CATALOG: &[CapabilitySpec] = &[
         denied_audit_action: "organization.profile.read",
     },
     CapabilitySpec {
+        id: ORGANIZATION_CREATE,
+        default_risk: RiskLevel::Medium,
+        denied_audit_action: "organization.create",
+    },
+    CapabilitySpec {
         id: ORGANIZATION_LIFECYCLE_MANAGE,
         default_risk: RiskLevel::High,
         denied_audit_action: "organization.create",
@@ -153,6 +178,11 @@ pub const CAPABILITY_CATALOG: &[CapabilitySpec] = &[
         id: CREDENTIAL_IDENTITY_MANAGE,
         default_risk: RiskLevel::High,
         denied_audit_action: "credential.create",
+    },
+    CapabilitySpec {
+        id: TENANT_SETTINGS_READ,
+        default_risk: RiskLevel::Low,
+        denied_audit_action: "tenant.read",
     },
     CapabilitySpec {
         id: TENANT_SETTINGS_MANAGE,
