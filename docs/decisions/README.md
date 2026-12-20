@@ -18,6 +18,7 @@ numbers are invented.
 | [0008](0008-personal-organization-and-public-space-boundaries.md) | Personal Organization and Public Space Boundaries | Accepted |
 | [0009](0009-archival-retention-and-audit-redaction.md) | Archival, Retention and Audit Redaction | Accepted |
 | [0010](0010-self-hosted-bootstrap-and-pre-auth-boundary.md) | Self-Hosted Bootstrap and Pre-Auth Boundary | Accepted |
+| [0011](0011-outbox-dispatch-and-retention.md) | Transactional Outbox Dispatch and Retention | Accepted |
 
 ## Decision summary
 
@@ -39,6 +40,9 @@ numbers are invented.
   rules.
 - ADR 0009 freezes archival, retention and redaction rules.
 - ADR 0010 freezes self-hosted bootstrap and the pre-auth boundary.
+- ADR 0011 freezes embedded outbox dispatch, consumer receipt idempotency,
+  retry and dead-letter policy, hop-limit derivation semantics and 30-day
+  dispatched retention.
 
 The specification entry point is
 [../foundation-spec-v1.md](../foundation-spec-v1.md).

@@ -84,6 +84,7 @@ ADR_FILES = [
     "docs/decisions/0008-personal-organization-and-public-space-boundaries.md",
     "docs/decisions/0009-archival-retention-and-audit-redaction.md",
     "docs/decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md",
+    "docs/decisions/0011-outbox-dispatch-and-retention.md",
 ]
 
 EXPECTED_WORKSPACE_MEMBERS = [
@@ -94,6 +95,7 @@ EXPECTED_WORKSPACE_MEMBERS = [
     "crates/domain-authz",
     "crates/domain-audit",
     "crates/domain-resources",
+    "crates/domain-events",
     "crates/kernel",
     "apps/server",
 ]
@@ -102,6 +104,10 @@ EXPECTED_WAVE2_DOMAIN_CRATES = [
     "domain-authz",
     "domain-audit",
     "domain-resources",
+]
+
+EXPECTED_WAVE3_DOMAIN_CRATES = [
+    "domain-events",
 ]
 
 EXPECTED_CI_JOBS = {
@@ -196,6 +202,7 @@ REQUIRED_FOUNDATION_TARGETS = [
     "docs/decisions/0008-personal-organization-and-public-space-boundaries.md",
     "docs/decisions/0009-archival-retention-and-audit-redaction.md",
     "docs/decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md",
+    "docs/decisions/0011-outbox-dispatch-and-retention.md",
     "contracts/database/v1/core-schema.sql",
     "contracts/database/v1/verify-rls.sql",
     "contracts/database/v1/verify-rls-mutation.sql",
@@ -205,6 +212,7 @@ REQUIRED_FOUNDATION_TARGETS = [
     "scripts/verify_contracts.py",
     "crates/contracts/Cargo.toml",
     "crates/kernel-boundary/Cargo.toml",
+    "crates/domain-events/Cargo.toml",
     "packages/api-client/package.json",
     "packages/api-client/src/generated/schemas.ts",
     "packages/api-client/src/generated/openapi.d.ts",
@@ -533,9 +541,11 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
         "docker-compose.yml", "migrations/0001_core_schema.sql",
         "migrations/0002_wave0_runtime_support.sql",
         "migrations/0003_wave2_approval_requests.sql",
+        "migrations/0004_wave3_outbox_dispatch.sql",
         "crates/domain-identity/Cargo.toml", "crates/domain-space/Cargo.toml",
         "crates/domain-authz/Cargo.toml", "crates/domain-audit/Cargo.toml",
         "crates/domain-resources/Cargo.toml",
+        "crates/domain-events/Cargo.toml",
         "crates/kernel/Cargo.toml", "apps/server/Cargo.toml",
     ] + EXPECTED_CORE_DOCS + ADR_FILES
     for item in required_files:
@@ -1078,6 +1088,311 @@ def check_migrations(failures: list[str]) -> None:
             failures.append("migrations must not contain explicit BEGIN/COMMIT; SQLx wraps transactions")
 
 
+def check_migration_0004(failures: list[str]) -> None:
+    path = ROOT / "migrations/0004_wave3_outbox_dispatch.sql"
+    if not path.is_file():
+        failures.append("missing migrations/0004_wave3_outbox_dispatch.sql")
+        return
+    text = path.read_text(encoding="utf-8")
+    flat = re.sub(r"\s+", " ", text).lower()
+    required_fragments = [
+        "CREATE ROLE jixia_outbox_worker NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS NOLOGIN;",
+        "GRANT USAGE ON SCHEMA core TO jixia_outbox_worker;",
+        "GRANT USAGE ON SCHEMA runtime TO jixia_outbox_worker;",
+        "GRANT SELECT, DELETE ON core.outbox_events TO jixia_outbox_worker;",
+        "CREATE TABLE runtime.outbox_consumer_receipts (",
+        "tenant_id core.jixia_uuidv7 NOT NULL",
+        "consumer_name TEXT NOT NULL CHECK (",
+        "consumer_name ~ '^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$'",
+        "AND char_length(consumer_name) BETWEEN 1 AND 128",
+        "event_id core.jixia_uuidv7 NOT NULL",
+        "PRIMARY KEY (tenant_id, consumer_name, event_id)",
+        "CONSTRAINT outbox_consumer_receipts_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id) ON DELETE RESTRICT",
+        "CONSTRAINT outbox_consumer_receipts_event_fkey FOREIGN KEY (tenant_id, event_id) REFERENCES core.outbox_events(tenant_id, id) ON DELETE CASCADE",
+        "CREATE INDEX outbox_consumer_receipts_tenant_processed_idx ON runtime.outbox_consumer_receipts (tenant_id, processed_at);",
+        "ALTER TABLE runtime.outbox_consumer_receipts ENABLE ROW LEVEL SECURITY;",
+        "ALTER TABLE runtime.outbox_consumer_receipts FORCE ROW LEVEL SECURITY;",
+        "CREATE POLICY outbox_consumer_receipts_tenant_isolation ON runtime.outbox_consumer_receipts FOR ALL",
+        "REVOKE ALL ON runtime.outbox_consumer_receipts FROM PUBLIC;",
+        "GRANT SELECT, INSERT ON runtime.outbox_consumer_receipts TO jixia_app;",
+        "GRANT SELECT, DELETE ON runtime.outbox_consumer_receipts TO jixia_outbox_worker;",
+        "CREATE FUNCTION runtime.outbox_dispatch_tenants()",
+        "CREATE FUNCTION runtime.outbox_next_due_at()",
+        "CREATE FUNCTION runtime.outbox_retention_tenants(p_dispatched_before TIMESTAMPTZ)",
+        "CREATE FUNCTION runtime.prune_dispatched_outbox(",
+        "NULLIF(current_setting('app.current_tenant_id', true), '')::uuid = p_tenant_id",
+        "o.status = 'dispatched'",
+        "o.dispatched_at IS NOT NULL",
+        "o.dispatched_at < p_dispatched_before",
+        "DELETE FROM runtime.outbox_consumer_receipts AS r",
+        "DELETE FROM core.outbox_events AS o",
+    ]
+    for fragment in required_fragments:
+        if fragment.lower() not in flat:
+            failures.append(
+                f"0004_wave3_outbox_dispatch.sql missing invariant fragment: {fragment}"
+            )
+    if not re.search(
+        r"CREATE POLICY outbox_consumer_receipts_tenant_isolation\s+ON runtime\.outbox_consumer_receipts\s+"
+        r"FOR ALL\s+USING \(tenant_id = NULLIF\(current_setting\('app\.current_tenant_id', true\), ''\)::uuid\)\s+"
+        r"WITH CHECK \(tenant_id = NULLIF\(current_setting\('app\.current_tenant_id', true\), ''\)::uuid\);",
+        text,
+        re.DOTALL | re.IGNORECASE,
+    ):
+        failures.append(
+            "0004_wave3_outbox_dispatch.sql policy must use fail-closed tenant_isolation USING/WITH CHECK"
+        )
+    if re.search(r"\bPASSWORD\b", text, re.IGNORECASE):
+        failures.append("0004 migration SQL must not contain hardcoded passwords")
+    if re.search(r"\b(?:BEGIN|COMMIT)\s*;", text, re.IGNORECASE):
+        failures.append("migrations must not contain explicit BEGIN/COMMIT; SQLx wraps transactions")
+
+    statements = split_sql_statements(text)
+    allowed_patterns = [
+        r"^CREATE\s+ROLE\b",
+        r"^GRANT\b",
+        r"^REVOKE\b",
+        r"^CREATE\s+TABLE\b",
+        r"^CREATE\s+INDEX\b",
+        r"^ALTER\s+TABLE\b",
+        r"^CREATE\s+POLICY\b",
+        r"^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b",
+        r"^ALTER\s+FUNCTION\b",
+    ]
+    role_statements = []
+    function_statements = []
+    expected_functions = [
+        "runtime.outbox_dispatch_tenants",
+        "runtime.outbox_next_due_at",
+        "runtime.outbox_retention_tenants",
+        "runtime.prune_dispatched_outbox",
+    ]
+    found_functions: list[str] = []
+    expected_function_signatures = {
+        "runtime.outbox_dispatch_tenants()",
+        "runtime.outbox_next_due_at()",
+        "runtime.outbox_retention_tenants(timestamptz)",
+        "runtime.prune_dispatched_outbox(core.jixia_uuidv7,timestamptz)",
+    }
+    actual_owner_alters: list[tuple[str, str]] = []
+    actual_revokes: list[tuple[str, str]] = []
+    actual_grants: list[tuple[str, str, str, str]] = []
+    for statement in statements:
+        stripped = statement.strip()
+        lower = stripped.lower()
+        if not any(re.match(pattern, stripped, re.IGNORECASE) for pattern in allowed_patterns):
+            failures.append(
+                "0004_wave3_outbox_dispatch.sql contains an unexpected statement: "
+                + stripped[:80]
+            )
+            continue
+        if lower.startswith("create role"):
+            role_statements.append(stripped)
+            continue
+        if lower.startswith("create table"):
+            if not re.match(
+                r"^CREATE\s+TABLE\s+runtime\.outbox_consumer_receipts\s*\(",
+                stripped,
+                re.IGNORECASE,
+            ):
+                failures.append(
+                    "0004_wave3_outbox_dispatch.sql must only create runtime.outbox_consumer_receipts"
+                )
+            if re.search(r"\bpublic\.", lower):
+                failures.append(
+                    "0004_wave3_outbox_dispatch.sql must not create or reference public schema tables"
+                )
+            continue
+        if lower.startswith("create index"):
+            if not re.search(
+                r"\bON\s+runtime\.outbox_consumer_receipts\b",
+                stripped,
+                re.IGNORECASE,
+            ):
+                failures.append(
+                    "0004_wave3_outbox_dispatch.sql index must target runtime.outbox_consumer_receipts"
+                )
+            if re.search(r"\b(?:core|public)\.", lower):
+                failures.append(
+                    "0004_wave3_outbox_dispatch.sql index must not touch core or public schemas"
+                )
+            continue
+        if lower.startswith("alter table"):
+            if not re.match(
+                r"^ALTER\s+TABLE\s+runtime\.outbox_consumer_receipts\b",
+                stripped,
+                re.IGNORECASE,
+            ):
+                failures.append(
+                    "0004_wave3_outbox_dispatch.sql must only alter runtime.outbox_consumer_receipts"
+                )
+            if re.search(r"\b(?:core|public)\.", lower):
+                failures.append(
+                    "0004_wave3_outbox_dispatch.sql must not modify core or public schemas"
+                )
+            continue
+        if lower.startswith("create policy"):
+            if not re.match(
+                r"^CREATE\s+POLICY\s+outbox_consumer_receipts_tenant_isolation\s+ON\s+runtime\.outbox_consumer_receipts\b",
+                stripped,
+                re.IGNORECASE,
+            ):
+                failures.append(
+                    "0004_wave3_outbox_dispatch.sql must only create the receipt tenant isolation policy"
+                )
+            if re.search(r"\b(?:core|public)\.", lower):
+                failures.append(
+                    "0004_wave3_outbox_dispatch.sql policy must not touch core or public schemas"
+                )
+            continue
+        if re.match(r"^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b", stripped, re.IGNORECASE):
+            function_statements.append(stripped)
+            header = re.match(
+                r"^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([A-Za-z_][A-Za-z0-9_.]*)\s*\(",
+                stripped,
+                re.IGNORECASE,
+            )
+            if header is None:
+                failures.append("0004_wave3_outbox_dispatch.sql has an unparseable CREATE FUNCTION")
+                continue
+            found_functions.append(header.group(1).lower())
+            if not re.search(r"\bSECURITY\s+DEFINER\b", stripped, re.IGNORECASE):
+                failures.append(f"function {header.group(1)} must be SECURITY DEFINER")
+            if not re.search(r"\bSET\s+search_path\s*=\s*pg_catalog\b", stripped, re.IGNORECASE):
+                failures.append(f"function {header.group(1)} must set search_path = pg_catalog")
+            continue
+        if lower.startswith("alter function"):
+            owner_match = re.match(
+                r"^ALTER\s+FUNCTION\s+(.+?)\s+OWNER\s+TO\s+([A-Za-z_][A-Za-z0-9_]*)\s*$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if owner_match is None:
+                failures.append("unparseable ALTER FUNCTION OWNER statement in 0004 migration")
+                continue
+            actual_owner_alters.append(
+                (
+                    normalize_sql_signature(owner_match.group(1)),
+                    owner_match.group(2).lower(),
+                )
+            )
+            continue
+        if lower.startswith("revoke"):
+            revoke_match = re.match(
+                r"^REVOKE\s+ALL(?:\s+PRIVILEGES)?\s+ON\s+(?:FUNCTION\s+)?(.+?)\s+FROM\s+(.+?)\s*$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if revoke_match is None:
+                failures.append("unparseable REVOKE statement in 0004 migration")
+                continue
+            target = revoke_match.group(1)
+            target_key = (
+                normalize_sql_signature(target)
+                if "(" in target
+                else target.strip().strip('"').lower()
+            )
+            for grantee in revoke_match.group(2).split(","):
+                cleaned = grantee.strip().strip('"').upper()
+                if cleaned:
+                    actual_revokes.append((target_key, cleaned))
+            continue
+        if lower.startswith("grant"):
+            if re.search(r"\bWITH\s+GRANT\s+OPTION\b", stripped, re.IGNORECASE):
+                failures.append("GRANT ... WITH GRANT OPTION is forbidden in 0004 migration")
+            try:
+                grants = parse_grant_statement(stripped)
+            except ValueError as error:
+                failures.append(f"unparseable GRANT statement in 0004 migration: {error}")
+                continue
+            for grant in grants:
+                if grant[0] == "public":
+                    failures.append(
+                        "0004_wave3_outbox_dispatch.sql must not grant privileges to PUBLIC"
+                    )
+                actual_grants.append(grant)
+            continue
+
+    if len(role_statements) != 1:
+        failures.append(
+            "0004_wave3_outbox_dispatch.sql must declare exactly one CREATE ROLE, "
+            f"found {len(role_statements)}"
+        )
+    else:
+        role_match = re.match(r"^CREATE\s+ROLE\s+(\S+)(.*)$", role_statements[0], re.IGNORECASE)
+        if role_match is None or role_match.group(1).strip('"').lower() != "jixia_outbox_worker":
+            failures.append("jixia_outbox_worker role declaration is malformed or renamed")
+        else:
+            attributes = set(role_match.group(2).upper().split())
+            expected_role_attributes = {
+                "NOSUPERUSER",
+                "NOCREATEDB",
+                "NOCREATEROLE",
+                "BYPASSRLS",
+                "NOLOGIN",
+            }
+            if attributes != expected_role_attributes:
+                failures.append(
+                    "jixia_outbox_worker role attributes must be exactly "
+                    f"{sorted(expected_role_attributes)}, found {sorted(attributes)}"
+                )
+    if len(function_statements) != 4:
+        failures.append(
+            "0004_wave3_outbox_dispatch.sql must declare exactly four functions "
+            f"(case-insensitive), found {len(function_statements)}"
+        )
+    if sorted(found_functions) != expected_functions:
+        failures.append(
+            "0004_wave3_outbox_dispatch.sql function set mismatch: "
+            f"found {sorted(found_functions)}"
+        )
+    expected_owner_alters = [
+        (signature, "jixia_outbox_worker")
+        for signature in sorted(expected_function_signatures)
+    ]
+    if sorted(actual_owner_alters) != expected_owner_alters:
+        failures.append(
+            "0004_wave3_outbox_dispatch.sql function ownership mismatch: "
+            f"found {sorted(actual_owner_alters)}"
+        )
+    expected_revokes = sorted(
+        [("runtime.outbox_consumer_receipts", "PUBLIC")]
+        + [(signature, "PUBLIC") for signature in expected_function_signatures]
+    )
+    if sorted(actual_revokes) != expected_revokes:
+        failures.append(
+            "0004_wave3_outbox_dispatch.sql REVOKE set mismatch: "
+            f"found {sorted(actual_revokes)}"
+        )
+    expected_grants = {
+        ("jixia_outbox_worker", "SCHEMA", "core", "USAGE"),
+        ("jixia_outbox_worker", "SCHEMA", "runtime", "USAGE"),
+        ("jixia_outbox_worker", "TABLE", "core.outbox_events", "SELECT"),
+        ("jixia_outbox_worker", "TABLE", "core.outbox_events", "DELETE"),
+        ("jixia_app", "TABLE", "runtime.outbox_consumer_receipts", "SELECT"),
+        ("jixia_app", "TABLE", "runtime.outbox_consumer_receipts", "INSERT"),
+        ("jixia_outbox_worker", "TABLE", "runtime.outbox_consumer_receipts", "SELECT"),
+        ("jixia_outbox_worker", "TABLE", "runtime.outbox_consumer_receipts", "DELETE"),
+        ("jixia_app", "FUNCTION", "runtime.outbox_dispatch_tenants()", "EXECUTE"),
+        ("jixia_app", "FUNCTION", "runtime.outbox_next_due_at()", "EXECUTE"),
+        ("jixia_app", "FUNCTION", "runtime.outbox_retention_tenants(timestamptz)", "EXECUTE"),
+        (
+            "jixia_app",
+            "FUNCTION",
+            "runtime.prune_dispatched_outbox(core.jixia_uuidv7,timestamptz)",
+            "EXECUTE",
+        ),
+    }
+    actual_grant_set = set(actual_grants)
+    if len(actual_grants) != len(actual_grant_set) or actual_grant_set != expected_grants:
+        missing = sorted(expected_grants - actual_grant_set)
+        extra = sorted(actual_grant_set - expected_grants)
+        failures.append(
+            "0004_wave3_outbox_dispatch.sql GRANT set mismatch: "
+            f"missing={missing} extra={extra}"
+        )
+
+
 def check_ci(failures: list[str]) -> None:
     path = ROOT / ".github/workflows/ci.yml"
     if not path.is_file():
@@ -1139,6 +1454,9 @@ def check_ci(failures: list[str]) -> None:
         "JIXIA_APP_PASSWORD",
         "migrations/0001_core_schema.sql",
         "migrations/0002_wave0_runtime_support.sql",
+        "migrations/0003_wave2_approval_requests.sql",
+        "migrations/0004_wave3_outbox_dispatch.sql",
+        "JIXIA_OUTBOX_DISPATCHER_ENABLED",
         "cargo test -p jixia-kernel -p jixia-server",
     ]
     for snippet in required_snippets:
@@ -1728,7 +2046,7 @@ def check_rust_and_deps(failures: list[str]) -> None:
             failures.append(
                 f"crates/domain-space production dependencies must be exactly {sorted(expected_domain_space_deps)}, found {sorted(deps)}"
             )
-    for crate_name in EXPECTED_WAVE2_DOMAIN_CRATES:
+    for crate_name in EXPECTED_WAVE2_DOMAIN_CRATES + EXPECTED_WAVE3_DOMAIN_CRATES:
         manifest = parsed_manifests.get(f"crates/{crate_name}/Cargo.toml")
         if manifest is None:
             failures.append(f"missing manifest for crates/{crate_name}")
@@ -1751,7 +2069,7 @@ def check_rust_and_deps(failures: list[str]) -> None:
         allowed_kernel = {
             "jixia-contracts", "jixia-kernel-boundary", "jixia-domain-identity",
             "jixia-domain-space", "jixia-domain-authz", "jixia-domain-audit",
-            "jixia-domain-resources",
+            "jixia-domain-resources", "jixia-domain-events",
             "sqlx", "jiff", "jiff-sqlx", "uuid", "serde", "serde_json", "argon2",
             "sha2", "hmac", "subtle", "secrecy", "zeroize", "base64", "rand", "tracing", "thiserror",
         }
@@ -1895,6 +2213,7 @@ def main() -> int:
     failures: list[str] = []
     check_core_schema(failures)
     check_migrations(failures)
+    check_migration_0004(failures)
     check_language_and_db_tag(failures)
     link_map = check_markdown_links(failures)
     check_foundation_index(failures, link_map)

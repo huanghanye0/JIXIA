@@ -1,7 +1,7 @@
 # JIXIA Foundation Specification v1.0
 
 This document is the single entry point for JIXIA OS architecture. It connects
-the ten foundation modules, ten evidence-driven ADRs, executable contracts,
+the ten foundation modules, eleven evidence-driven ADRs, executable contracts,
 guardrails and the Phase 1 delivery plan. Read
 [AGENTS.md](../AGENTS.md) first for mandatory engineering rules.
 
@@ -105,6 +105,11 @@ type escape hatches.
   depends only on `jixia-contracts`; defines `TenantContext`, `SystemContext`,
   `TenantTxGuard`, `AuditChannel`, `DeniedAuditSink`, `Authorizer` and
   `OutboxWriter` with three `compile_fail` doctests.
+- [crates/domain-events manifest](../crates/domain-events/Cargo.toml): pure
+  outbox delivery policy, derived-event hop and causation rules, retention
+  eligibility, consumer receipt grammar and error mapping; production
+  dependencies are only `jixia-contracts`, `jixia-kernel-boundary` and
+  `thiserror`.
 
 ### Client generation and three-way differential
 
@@ -156,6 +161,7 @@ Schema and Zod.
 | [0008](decisions/0008-personal-organization-and-public-space-boundaries.md) | Personal organization (D1) and tenant-scoped public spaces (D2) | 1,000 concurrent tenant probes; SQL constraints |
 | [0009](decisions/0009-archival-retention-and-audit-redaction.md) | Archival, retention and redaction (D4) | `PoolTimedOut` audit evidence and SQLSTATE 42501 checks |
 | [0010](decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md) | Self-hosted bootstrap (D5) and pre-auth boundary | 1,000 concurrent probes; experiment E; four-operation whitelist |
+| [0011](decisions/0011-outbox-dispatch-and-retention.md) | Embedded outbox dispatch, consumer receipts, retry/dead-letter and 30-day retention | 1,000-case pure PBT; PostgreSQL 19 SKIP LOCKED and zero deadlock deltas; EXPLAIN index evidence |
 
 Full ADR index: [docs/decisions/README.md](decisions/README.md) and
 [template](decisions/0000-template.md).

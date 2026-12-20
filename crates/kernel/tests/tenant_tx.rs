@@ -22,6 +22,7 @@ struct TenantFixture {
     tenant_id: TenantId,
     human_principal_id: PrincipalId,
     organization_id: OrganizationId,
+    event_id: EventId,
 }
 
 #[derive(Debug)]
@@ -273,6 +274,7 @@ async fn seed_tenant_fixture(
         tenant_id,
         human_principal_id: human,
         organization_id: organization,
+        event_id: event,
     })
 }
 
@@ -301,7 +303,8 @@ fn assert_fixture_counts(counts: &jixia_kernel::VisibleRowCounts) {
     assert_eq!(counts.get("auth_sessions"), Some(1));
     assert_eq!(counts.get("idempotency_keys"), Some(1));
     assert_eq!(counts.get("approval_requests"), Some(0));
-    assert_eq!(counts.entries().len(), 20);
+    assert_eq!(counts.get("outbox_consumer_receipts"), Some(0));
+    assert_eq!(counts.entries().len(), 21);
 }
 
 fn assert_fixture_counts_with_spaces(counts: &jixia_kernel::VisibleRowCounts, spaces: i64) {
@@ -321,6 +324,9 @@ fn assert_fixture_counts_with_spaces(counts: &jixia_kernel::VisibleRowCounts, sp
     }
     assert_eq!(counts.get("auth_sessions"), Some(1));
     assert_eq!(counts.get("idempotency_keys"), Some(1));
+    assert_eq!(counts.get("approval_requests"), Some(0));
+    assert_eq!(counts.get("outbox_consumer_receipts"), Some(0));
+    assert_eq!(counts.entries().len(), 21);
 }
 
 fn assert_probe_counts(counts: &jixia_kernel::VisibleRowCounts) {
@@ -342,7 +348,8 @@ fn assert_probe_counts(counts: &jixia_kernel::VisibleRowCounts) {
     assert_eq!(counts.get("auth_sessions"), Some(1));
     assert_eq!(counts.get("idempotency_keys"), Some(1));
     assert_eq!(counts.get("approval_requests"), Some(0));
-    assert_eq!(counts.entries().len(), 20);
+    assert_eq!(counts.get("outbox_consumer_receipts"), Some(0));
+    assert_eq!(counts.entries().len(), 21);
 }
 
 async fn raw_app_pool(app_url: &str) -> Result<PgPool, sqlx::Error> {
@@ -891,7 +898,38 @@ fn fail_closed_context_returns_zero_rows_and_rejects_writes() {
                 .fetch_one(&mut *tx)
                 .await?;
             assert_eq!(sessions, 0);
+            let receipts: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM runtime.outbox_consumer_receipts")
+                    .fetch_one(&mut *tx)
+                    .await?;
+            assert_eq!(
+                receipts, 0,
+                "runtime.outbox_consumer_receipts must fail closed for setting {setting:?}"
+            );
+            let receipt_write = sqlx::query(
+                "INSERT INTO runtime.outbox_consumer_receipts (tenant_id, consumer_name, event_id) \
+                 VALUES ($1, 'fail.closed', $2)",
+            )
+            .bind(fixture.tenant_id.as_uuid())
+            .bind(fixture.event_id.as_uuid())
+            .execute(&mut *tx)
+            .await;
+            match receipt_write {
+                Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("42501") => {}
+                Err(error) => {
+                    return Err(format!("unexpected fail-closed receipt error: {error}").into())
+                }
+                Ok(_) => return Err("receipt write with empty or unset context must fail".into()),
+            }
+            tx.rollback().await?;
 
+            let mut tx = app_pool.begin().await?;
+            if let Some(value) = setting {
+                sqlx::query("SELECT set_config('app.current_tenant_id', $1, true)")
+                    .bind(value)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             let write_result = sqlx::query(
                 "INSERT INTO core.spaces (id, tenant_id, organization_id, slug, name) \
                  VALUES ($1, $2, $3, $4, 'Fail Closed Probe')",

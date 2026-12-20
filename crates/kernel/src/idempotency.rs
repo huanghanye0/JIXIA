@@ -53,15 +53,15 @@ pub fn canonical_request_digest(
     RequestDigest::from_bytes(hasher.finalize().into())
 }
 
-pub(crate) async fn replay(
+pub(crate) async fn lock_request(
     conn: &mut sqlx::PgConnection,
     scope: &IdempotencyScope,
     method: IdempotencyMethod,
     route: &str,
     request: Option<&IdempotencyRequest>,
-) -> Result<Option<Value>, KernelError> {
+) -> Result<(), KernelError> {
     let Some(request) = request else {
-        return Ok(None);
+        return Ok(());
     };
     let scope_key = scope.storage_key();
     let method_text = method.as_str();
@@ -75,6 +75,22 @@ pub(crate) async fn replay(
         .bind(i64::from_be_bytes(lock_bytes))
         .execute(&mut *conn)
         .await?;
+    Ok(())
+}
+
+pub(crate) async fn replay(
+    conn: &mut sqlx::PgConnection,
+    scope: &IdempotencyScope,
+    method: IdempotencyMethod,
+    route: &str,
+    request: Option<&IdempotencyRequest>,
+) -> Result<Option<Value>, KernelError> {
+    lock_request(&mut *conn, scope, method, route, request).await?;
+    let Some(request) = request else {
+        return Ok(None);
+    };
+    let scope_key = scope.storage_key();
+    let method_text = method.as_str();
     sqlx::query("DELETE FROM runtime.idempotency_keys WHERE scope_key=$1 AND http_method=$2 AND route_template=$3 AND idempotency_key=$4 AND expires_at<=now()")
         .bind(&scope_key)
         .bind(method_text)

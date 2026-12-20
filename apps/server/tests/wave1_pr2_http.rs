@@ -1,4 +1,4 @@
-mod support;
+pub mod support;
 
 use jixia_contracts::{
     AuthSessionResponse, ErrorCode, ListResponse, Organization, OrganizationId,

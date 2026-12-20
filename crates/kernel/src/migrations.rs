@@ -12,6 +12,7 @@ const MIGRATION_0001_SQL: &str = include_str!("../../../migrations/0001_core_sch
 const MIGRATION_0002_SQL: &str = include_str!("../../../migrations/0002_wave0_runtime_support.sql");
 const MIGRATION_0003_SQL: &str =
     include_str!("../../../migrations/0003_wave2_approval_requests.sql");
+const MIGRATION_0004_SQL: &str = include_str!("../../../migrations/0004_wave3_outbox_dispatch.sql");
 
 fn migrator() -> Migrator {
     let migrations = vec![
@@ -34,6 +35,13 @@ fn migrator() -> Migrator {
             Cow::Borrowed("wave2_approval_requests"),
             MigrationType::Simple,
             MIGRATION_0003_SQL.into_sql_str(),
+            false,
+        ),
+        Migration::new(
+            4,
+            Cow::Borrowed("wave3_outbox_dispatch"),
+            MigrationType::Simple,
+            MIGRATION_0004_SQL.into_sql_str(),
             false,
         ),
     ];

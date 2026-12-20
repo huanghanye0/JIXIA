@@ -91,7 +91,6 @@ pub fn tenant_config_value(tenant_id: TenantId) -> String {
 /// constructor binds and verifies the transaction-local tenant setting.
 ///
 /// ```compile_fail
-/// use jixia_contracts::{PrincipalId, PrincipalKind, TenantId};
 /// use jixia_kernel::PgTenantTx;
 /// use jixia_kernel_boundary::TenantContext;
 /// use sqlx::{Postgres, Transaction};

@@ -1,9 +1,14 @@
-use jixia_contracts::{OrganizationId, PermissionId, PrincipalId, RoleId, SpaceId, TenantId};
+use jixia_contracts::{
+    AnyEntityId, EntityType, EventId, EventOperation, EventPayload, EventType, OrganizationId,
+    PermissionId, PrincipalId, ResourceId, RoleId, SpaceId, TenantId, UuidString,
+};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, Connection};
 use std::error::Error;
 use std::io::{self, Write};
 use std::str::FromStr;
+
+type OutboxStatusRow = (String, String, i32, bool, String, String, Option<String>);
 
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -719,6 +724,150 @@ async fn run(
             .fetch_one(&mut *connection)
             .await?;
             println!("DEADLOCK_COUNT={deadlocks}");
+        }
+        ["outbox-status-by-entity", tenant, event_type, entity_id] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let row: Option<OutboxStatusRow> = sqlx::query_as(
+                "SELECT id::text, status, attempts, dispatched_at IS NOT NULL, \
+                            correlation_id::text, available_at::text, dispatched_at::text \
+                     FROM core.outbox_events \
+                     WHERE tenant_id=$1 AND event_type=$2 AND payload->>'entity_id'=$3 \
+                     ORDER BY created_at DESC, id DESC LIMIT 1",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(*event_type)
+            .bind(*entity_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+            let (
+                event_id,
+                status,
+                attempts,
+                dispatched_set,
+                correlation_id,
+                available_at,
+                dispatched_at,
+            ) = row.ok_or("outbox event not found")?;
+            println!("OUTBOX_EVENT_ID=evt_{event_id}");
+            println!("OUTBOX_EVENT_STATUS={status}");
+            println!("OUTBOX_EVENT_ATTEMPTS={attempts}");
+            println!(
+                "OUTBOX_EVENT_DISPATCHED_AT_SET={}",
+                u8::from(dispatched_set)
+            );
+            println!("OUTBOX_EVENT_CORRELATION_ID={correlation_id}");
+            println!("OUTBOX_EVENT_AVAILABLE_AT={available_at}");
+            println!(
+                "OUTBOX_EVENT_DISPATCHED_AT={}",
+                dispatched_at.as_deref().unwrap_or("-")
+            );
+        }
+        ["outbox-dead-letter-count", tenant] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.outbox_events WHERE tenant_id=$1 AND status='dead_letter'",
+            )
+            .bind(tenant_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            println!("DEAD_LETTER_COUNT={count}");
+        }
+        ["outbox-event-counts", tenant] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let (pending, dispatched, dead_letter): (i64, i64, i64) = sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE status='pending'), \
+                        count(*) FILTER (WHERE status='dispatched'), \
+                        count(*) FILTER (WHERE status='dead_letter') \
+                 FROM core.outbox_events WHERE tenant_id=$1",
+            )
+            .bind(tenant_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            println!("OUTBOX_PENDING={pending}");
+            println!("OUTBOX_DISPATCHED={dispatched}");
+            println!("OUTBOX_DEAD_LETTER={dead_letter}");
+        }
+        ["seed-outbox-event", tenant, event_type, event_version, status, attempts, available_offset_ms, hop_count] =>
+        {
+            let tenant_id = TenantId::parse(tenant)?;
+            let parsed_event_type = EventType::parse(event_type)?;
+            let event_version = event_version.parse::<i32>()?;
+            if !matches!(*status, "pending" | "dispatched" | "dead_letter") {
+                return Err("invalid outbox status".into());
+            }
+            let attempts = attempts.parse::<i32>()?;
+            let available_offset_ms = available_offset_ms.parse::<i64>()?;
+            let hop_count = hop_count.parse::<i16>()?;
+            let event_id = EventId::new_v7();
+            let resource_id = ResourceId::new_v7();
+            let payload = serde_json::to_value(EventPayload {
+                entity_type: EntityType::Resource,
+                entity_id: AnyEntityId::parse(&resource_id.to_external())?,
+                operation: EventOperation::Created,
+            })?;
+            let correlation_id = UuidString::new_v7();
+            let dispatched_at = if *status == "dispatched" {
+                Some("now()")
+            } else {
+                None
+            };
+            if dispatched_at.is_some() {
+                sqlx::query(
+                    "INSERT INTO core.outbox_events \
+                     (id, tenant_id, event_type, event_version, correlation_id, hop_count, payload, status, attempts, available_at, dispatched_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + ($10::double precision * interval '1 millisecond'), now())",
+                )
+                .bind(event_id.as_uuid())
+                .bind(tenant_id.as_uuid())
+                .bind(parsed_event_type.as_str())
+                .bind(event_version)
+                .bind(correlation_id.as_uuid())
+                .bind(hop_count)
+                .bind(payload)
+                .bind(*status)
+                .bind(attempts)
+                .bind(available_offset_ms as f64)
+                .execute(&mut *connection)
+                .await?;
+            } else {
+                sqlx::query(
+                    "INSERT INTO core.outbox_events \
+                     (id, tenant_id, event_type, event_version, correlation_id, hop_count, payload, status, attempts, available_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + ($10::double precision * interval '1 millisecond'))",
+                )
+                .bind(event_id.as_uuid())
+                .bind(tenant_id.as_uuid())
+                .bind(parsed_event_type.as_str())
+                .bind(event_version)
+                .bind(correlation_id.as_uuid())
+                .bind(hop_count)
+                .bind(payload)
+                .bind(*status)
+                .bind(attempts)
+                .bind(available_offset_ms as f64)
+                .execute(&mut *connection)
+                .await?;
+            }
+            println!("SEEDED_EVENT_ID={}", event_id.to_external());
+            println!("SEEDED_ENTITY_ID={}", resource_id.to_external());
+        }
+        ["receipt-count", tenant, consumer_name, event_id] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let event_uuid = if *event_id == "-" {
+                None
+            } else {
+                Some(EventId::parse(event_id)?.as_uuid())
+            };
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM runtime.outbox_consumer_receipts \
+                 WHERE tenant_id=$1 AND consumer_name=$2 AND ($3::uuid IS NULL OR event_id=$3)",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(*consumer_name)
+            .bind(event_uuid)
+            .fetch_one(&mut *connection)
+            .await?;
+            println!("RECEIPT_COUNT={count}");
         }
         _ => return Err("unsupported fixture command".into()),
     }
