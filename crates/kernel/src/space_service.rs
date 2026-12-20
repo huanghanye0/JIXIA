@@ -1,6 +1,6 @@
 use crate::auth::storage::{find_organization, find_principal, lock_organization_status_for_share};
 use crate::auth::{decode, encode, AuthService, AuthenticatedSession};
-use crate::idempotency::{persist, replay, IdempotencyRequest, StoredResponse};
+use crate::idempotency::{lock_request, persist, replay, IdempotencyRequest, StoredResponse};
 use crate::outbox::{
     record_allowed_write_attributed, AllowedWrite, EVENT_SPACE_CONFIGURATION_UPDATED,
     EVENT_SPACE_CREATED, EVENT_SPACE_POLICY_CREATED, EVENT_SPACE_POLICY_UPDATED,
@@ -103,6 +103,24 @@ pub(crate) async fn find_space(
          organization_id::text AS organization_text, slug, name, visibility, status, \
          created_at, updated_at, deleted_at \
          FROM core.spaces WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(space_id.as_uuid())
+    .fetch_optional(conn)
+    .await?;
+    row.as_ref().map(space_from_row).transpose()
+}
+
+async fn find_space_for_update(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: TenantId,
+    space_id: SpaceId,
+) -> Result<Option<Space>, KernelError> {
+    let row = sqlx::query(
+        "SELECT id::text AS id_text, tenant_id::text AS tenant_text, \
+         organization_id::text AS organization_text, slug, name, visibility, status, \
+         created_at, updated_at, deleted_at \
+         FROM core.spaces WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE",
     )
     .bind(tenant_id.as_uuid())
     .bind(space_id.as_uuid())
@@ -612,7 +630,16 @@ pub async fn transition_space(
     let tenant_id = context.tenant_id();
     let actor = context.actor_principal_id();
     let mut tx = pools.begin_tenant_tx(context).await?;
-    let space = find_space(tx.executor(), tenant_id, space_id)
+    let scope = IdempotencyScope::Tenant(tenant_id);
+    lock_request(
+        tx.executor(),
+        &scope,
+        IdempotencyMethod::Post,
+        ROUTE_SPACE_TRANSITIONS,
+        idempotency.as_ref(),
+    )
+    .await?;
+    let space = find_space_for_update(tx.executor(), tenant_id, space_id)
         .await?
         .ok_or_else(|| not_found("space not found"))?;
     let actor_snapshot = PrincipalSnapshot::from_principal(&session.principal);
@@ -641,7 +668,6 @@ pub async fn transition_space(
         },
     )
     .await?;
-    let scope = IdempotencyScope::Tenant(tenant_id);
     if let Some(body) = replay(
         tx.executor(),
         &scope,
