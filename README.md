@@ -23,15 +23,18 @@ Phase 0 establishes the executable architecture baseline:
   property-based invariants.
 - TypeScript/Zod generation and a three-way Rust, JSON Schema and Zod
   differential gate in `packages/api-client`.
-- Static repository guardrails in `scripts/verify_contracts.py` and four
+- Static repository guardrails in `scripts/verify_contracts.py` and five
   frozen CI jobs in `.github/workflows/ci.yml`.
 
 Phase 0 intentionally contained no production runtime server, no database
-migration runtime and no frontend pages. Phase 1 Wave 0 adds the minimal
-runtime scaffold in `apps/server`, `crates/kernel` and `crates/domain-identity`
-with SQLx PostgreSQL 19 migrations, dual main/audit pools and the `PgTenantTx`
-typestate; authentication endpoints, business modules and frontend pages remain
-out of scope for Wave 0. Phase 1 execution starts from
+migration runtime and no frontend pages. Phase 1 Waves 0 through 2 deliver the
+runtime server in `apps/server`, SQLx PostgreSQL 19 migrations `0001` through
+`0003`, the domain crates under `crates/`, dual main/audit pools with the
+`PgTenantTx` typestate, and the authentication, identity, spaces, RBAC,
+governance, authorization and resource APIs covering all 62 OpenAPI
+operations. Phase 1 Wave 3 closes out full 62/62 live differential contract
+coverage and prepares the transactional outbox dispatcher. Phase 1 execution
+starts from
 [docs/plan/phase-1-task-breakdown.md](docs/plan/phase-1-task-breakdown.md).
 
 ## Quick verification

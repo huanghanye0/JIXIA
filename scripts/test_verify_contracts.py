@@ -20,6 +20,8 @@ from collections.abc import Callable
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATION_0002 = Path("migrations/0002_wave0_runtime_support.sql")
 MIGRATION_0003 = Path("migrations/0003_wave2_approval_requests.sql")
+LIVE_DIFFERENTIAL = Path("packages/api-client/scripts/live_differential.ts")
+OPENAPI_CONTRACT = Path("contracts/openapi/v1/core-api.yaml")
 SKIP_NAMES = {
     ".git",
     "node_modules",
@@ -70,6 +72,15 @@ def remove_line(line: str) -> Callable[[str], str]:
         if target not in text:
             raise AssertionError(f"required baseline line not found: {line}")
         return text.replace(target, "", 1)
+
+    return mutate
+
+
+def remove_block(block: str) -> Callable[[str], str]:
+    def mutate(text: str) -> str:
+        if block not in text:
+            raise AssertionError(f"required baseline block not found: {block.splitlines()[0]}")
+        return text.replace(block, "", 1)
 
     return mutate
 
@@ -166,6 +177,75 @@ CASES_0003: list[tuple[str, Callable[[str], str]]] = [
         append_sql("ALTER TABLE core.audit_logs DISABLE ROW LEVEL SECURITY;"),
     ),
 ]
+
+
+WAVE3_CASES: list[tuple[str, Path, Callable[[str], str]]] = [
+    (
+        "wave3_remove_healthz_probe",
+        LIVE_DIFFERENTIAL,
+        remove_block(
+            "    const healthzResponse = recordExchange(\n"
+            "      \"healthz\",\n"
+            "      \"none\",\n"
+            "      await api(baseUrl, \"GET\", \"/healthz\", {}, undefined),\n"
+            "      200,\n"
+            "      \"application/json\",\n"
+            "    );\n"
+        ),
+    ),
+    (
+        "wave3_remove_roles_list_operation",
+        LIVE_DIFFERENTIAL,
+        remove_line(
+            "      await api(baseUrl, \"GET\", \"/api/v1/roles\", authA, undefined),"
+        ),
+    ),
+    (
+        "wave3_remove_mutating_idempotency_key_ref",
+        OPENAPI_CONTRACT,
+        remove_block(
+            "      \"parameters\":\n"
+            "        -\n"
+            "          \"$ref\": \"#/components/parameters/IdempotencyKey\"\n"
+        ),
+    ),
+]
+
+
+def check_wave3_contract_negative_cases(failures: list[str]) -> None:
+    for name, relative_path, mutate in WAVE3_CASES:
+        with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
+            snapshot = copy_snapshot(Path(temp))
+            target = snapshot / relative_path
+            original = target.read_text(encoding="utf-8")
+            try:
+                mutated = mutate(original)
+            except AssertionError as error:
+                failures.append(f"{name}: mutation setup failed: {error}")
+                continue
+            if mutated == original:
+                failures.append(f"{name}: mutation did not change {relative_path}")
+                continue
+            target.write_text(mutated, encoding="utf-8")
+            result = run_guardrails(snapshot)
+            combined = result.stdout + result.stderr
+            if result.returncode == 0:
+                failures.append(
+                    f"{name}: guardrails accepted a forbidden mutation (rc=0, ALL CONTRACT GUARDRAILS PASSED)"
+                )
+                continue
+            if "Traceback" in combined or "AttributeError" in combined:
+                failures.append(
+                    f"{name}: guardrails crashed instead of recording a controlled failure"
+                )
+                continue
+            if "CONTRACT GUARDRAILS FAILED" not in result.stdout:
+                failures.append(
+                    f"{name}: guardrails failed without CONTRACT GUARDRAILS FAILED output "
+                    f"(rc={result.returncode})"
+                )
+                continue
+            print(f"NEGATIVE_GUARDRAIL_REJECTED case={name} rc={result.returncode}")
 
 
 def check_negative_case(
@@ -372,6 +452,7 @@ def main() -> int:
     check_domain_space_boundaries(failures)
     check_wave2_domain_boundaries(failures)
     check_legacy_guard_negative_cases(failures)
+    check_wave3_contract_negative_cases(failures)
     for name, mutate in CASES:
         check_negative_case(name, mutate, failures)
     for name, mutate in CASES_0003:
@@ -382,7 +463,7 @@ def main() -> int:
             print(f"  - {failure}")
         return 1
     print(
-        f"NEGATIVE_GUARDRAIL_SUITE_OK cases={len(CASES) + len(CASES_0003) + 5} baseline=valid"
+        f"NEGATIVE_GUARDRAIL_SUITE_OK cases={len(CASES) + len(CASES_0003) + len(WAVE3_CASES) + 5} baseline=valid"
     )
     return 0
 
