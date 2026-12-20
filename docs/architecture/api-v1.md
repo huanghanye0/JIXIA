@@ -57,9 +57,20 @@ operation omits `security`.
 ### Request headers
 
 - `Authorization: Bearer <token>` except for the four whitelisted operations.
-- `Idempotency-Key`: optional header on mutating operations, 1 to 128 visible
-  ASCII characters matching `^[\x21-\x7E]{1,128}$`. Reusing a key with a
-  different request payload returns `409 IDEMPOTENCY_KEY_CONFLICT`.
+- `Idempotency-Key`: optional header on all 36 mutating operations, 1 to 128
+  visible ASCII characters matching `^[\x21-\x7E]{1,128}$`. Every mutating
+  operation validates the header syntax and rejects malformed values with
+  `400 VALIDATION_FAILED`. Persisted mutating operations store the key with the
+  response and return `409 IDEMPOTENCY_KEY_CONFLICT` when the same key is
+  reused with a different request payload. Three non-persistent POST operations
+  validate header syntax without storing idempotency state:
+  - `POST /api/v1/auth/login` does not cache sessions or tokens; every
+    successful login issues a fresh access token and writes no idempotency
+    record.
+  - `POST /api/v1/authz/check` does not cache live authorization decisions;
+    repeated checks with the same key evaluate current policy and grant state.
+  - `POST /api/v1/resources/resolve` is read-only resolution and does not write
+    the idempotency table; repeated requests return fresh resolution results.
 
 ### Pagination
 
