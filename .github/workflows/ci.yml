@@ -178,7 +178,7 @@ jobs:
         run: |
           python scripts/verify_contracts.py
           python scripts/test_verify_contracts.py
-          sha256sum contracts/database/v1/core-schema.sql migrations/0001_core_schema.sql migrations/0002_wave0_runtime_support.sql migrations/0003_wave2_approval_requests.sql
+          sha256sum contracts/database/v1/core-schema.sql migrations/0001_core_schema.sql migrations/0002_wave0_runtime_support.sql migrations/0003_wave2_approval_requests.sql migrations/0004_wave3_outbox_dispatch.sql
       - name: Run PostgreSQL 19 runtime integration tests
         env:
           JIXIA_APP_PASSWORD: wave0_app_password
@@ -201,6 +201,7 @@ jobs:
           JIXIA_APP_PASSWORD: wave0_app_password
           JIXIA_SYSTEM_TOKEN: jixia_sys_test_token_0123456789abcdef
           JIXIA_TOKEN_PEPPER: jixia_pepper_test_secret_0123456789abcdef0123456789
+          JIXIA_OUTBOX_DISPATCHER_ENABLED: "false"
           MIGRATOR_DATABASE_URL: postgres://postgres:postgres@localhost:5432/jixia_wave0_verify
           DATABASE_URL: postgres://jixia_app:wave0_app_password@localhost:5432/jixia_wave0_verify
         run: |

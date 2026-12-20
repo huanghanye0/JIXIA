@@ -99,6 +99,36 @@ Every tenant-facing index is prefixed with `tenant_id`. Key indexes include:
 These indexes support policy lookup, two-stage security trimming and keyset
 pagination with `ORDER BY id DESC` or `created_at DESC`.
 
+## Runtime support objects (Phase 1)
+
+Migrations `0002`, `0003` and `0004` add objects under the `runtime` schema
+without modifying the 17 core tables or their catalog:
+
+- `runtime.auth_sessions`: session tokens with tenant-prefixed indexes and
+  fail-closed FORCE RLS.
+- `runtime.idempotency_keys`: HTTP request idempotency records scoped to tenant
+  or pre-auth/system scope.
+- `runtime.approval_requests`: three-state approval workflow records.
+- `runtime.outbox_consumer_receipts`: append-only consumer receipt table keyed
+  by `(tenant_id, consumer_name, event_id)`, with composite tenant/event FK
+  (`ON DELETE CASCADE`), `ENABLE` and `FORCE ROW LEVEL SECURITY`, fail-closed
+  tenant policy, `REVOKE ALL FROM PUBLIC` and `SELECT`/`INSERT` only for
+  `jixia_app`.
+- Role `jixia_outbox_worker`: `NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS
+  NOLOGIN`, used only as owner of four `SECURITY DEFINER` functions with
+  `search_path = pg_catalog`:
+  `runtime.outbox_dispatch_tenants()`, `runtime.outbox_next_due_at()`,
+  `runtime.outbox_retention_tenants(p_dispatched_before)` and
+  `runtime.prune_dispatched_outbox(p_tenant_id, p_dispatched_before)`.
+  `PUBLIC` has no execute privilege; `jixia_app` may execute all four. The
+  prune function re-checks `app.current_tenant_id = p_tenant_id` and deletes
+  only dispatched events strictly older than the cutoff plus cascaded
+  receipts.
+
+Runtime tables count as four tables after migration `0004`; the 17 core tables
+and `jixia_app` core grants remain byte-for-byte frozen. See
+[ADR 0011](../decisions/0011-outbox-dispatch-and-retention.md).
+
 ## Retention and archival (D4)
 
 | Data | Policy |
@@ -106,10 +136,14 @@ pagination with `ORDER BY id DESC` or `created_at DESC`.
 | Tenants and organizations | Logical archive only; never physically deleted |
 | Spaces | Logical `deleted` state; slug never released |
 | Audit logs | Append-only; hot retention 365 days; never mutable |
-| Outbox events | Pending until dispatched; dispatched retained 30 days; dead letters retained permanently |
+| Outbox events | Pending until dispatched; dispatched retained 30 days with receipts cascade-deleted; dead letters retained permanently |
 | Secrets and metadata | No plaintext password, token, API key or raw prompt in any `metadata` or payload |
 
-See [ADR 0009](../decisions/0009-archival-retention-and-audit-redaction.md).
+Wave 3 implements the outbox 30-day cleanup through
+`runtime.prune_dispatched_outbox`; the 365-day audit cleanup remains a Wave 4
+privileged maintenance procedure in P1-T14. See
+[ADR 0009](../decisions/0009-archival-retention-and-audit-redaction.md) and
+[ADR 0011](../decisions/0011-outbox-dispatch-and-retention.md).
 
 ## Verification scripts
 

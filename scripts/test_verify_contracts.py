@@ -20,6 +20,7 @@ from collections.abc import Callable
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATION_0002 = Path("migrations/0002_wave0_runtime_support.sql")
 MIGRATION_0003 = Path("migrations/0003_wave2_approval_requests.sql")
+MIGRATION_0004 = Path("migrations/0004_wave3_outbox_dispatch.sql")
 LIVE_DIFFERENTIAL = Path("packages/api-client/scripts/live_differential.ts")
 OPENAPI_CONTRACT = Path("contracts/openapi/v1/core-api.yaml")
 SKIP_NAMES = {
@@ -81,6 +82,15 @@ def remove_block(block: str) -> Callable[[str], str]:
         if block not in text:
             raise AssertionError(f"required baseline block not found: {block.splitlines()[0]}")
         return text.replace(block, "", 1)
+
+    return mutate
+
+
+def replace_once(old: str, new: str) -> Callable[[str], str]:
+    def mutate(text: str) -> str:
+        if old not in text:
+            raise AssertionError(f"required baseline text not found: {old[:80]}")
+        return text.replace(old, new, 1)
 
     return mutate
 
@@ -175,6 +185,84 @@ CASES_0003: list[tuple[str, Callable[[str], str]]] = [
     (
         "wave2_append_core_alter",
         append_sql("ALTER TABLE core.audit_logs DISABLE ROW LEVEL SECURITY;"),
+    ),
+]
+
+
+CASES_0004: list[tuple[str, Callable[[str], str]]] = [
+    (
+        "wave3_remove_receipt_force_rls",
+        remove_line("ALTER TABLE runtime.outbox_consumer_receipts FORCE ROW LEVEL SECURITY;"),
+    ),
+    (
+        "wave3_remove_receipt_enable_rls",
+        remove_line("ALTER TABLE runtime.outbox_consumer_receipts ENABLE ROW LEVEL SECURITY;"),
+    ),
+    (
+        "wave3_grant_app_delete_core_outbox",
+        append_sql("GRANT DELETE ON core.outbox_events TO jixia_app;"),
+    ),
+    (
+        "wave3_append_public_receipt_select",
+        append_sql("GRANT SELECT ON runtime.outbox_consumer_receipts TO PUBLIC;"),
+    ),
+    (
+        "wave3_append_public_function_execute",
+        append_sql("GRANT EXECUTE ON FUNCTION runtime.outbox_dispatch_tenants() TO PUBLIC;"),
+    ),
+    (
+        "wave3_remove_table_public_revoke",
+        remove_line("REVOKE ALL ON runtime.outbox_consumer_receipts FROM PUBLIC;"),
+    ),
+    (
+        "wave3_remove_function_public_revoke",
+        remove_line("REVOKE ALL ON FUNCTION runtime.outbox_next_due_at() FROM PUBLIC;"),
+    ),
+    (
+        "wave3_role_login",
+        replace_once(
+            "CREATE ROLE jixia_outbox_worker NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS NOLOGIN;",
+            "CREATE ROLE jixia_outbox_worker NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS LOGIN;",
+        ),
+    ),
+    (
+        "wave3_function_missing_security_definer",
+        replace_once(
+            "LANGUAGE sql\nSTABLE\nSECURITY DEFINER\nSET search_path = pg_catalog",
+            "LANGUAGE sql\nSTABLE\nSET search_path = pg_catalog",
+        ),
+    ),
+    (
+        "wave3_function_missing_search_path",
+        replace_once(
+            "SECURITY DEFINER\nSET search_path = pg_catalog",
+            "SECURITY DEFINER",
+        ),
+    ),
+    (
+        "wave3_core_table_tamper",
+        append_sql("ALTER TABLE core.outbox_events DISABLE ROW LEVEL SECURITY;"),
+    ),
+    (
+        "wave3_begin_statement",
+        append_sql("BEGIN;"),
+    ),
+    (
+        "wave3_password_statement",
+        append_sql("CREATE ROLE shadow_worker LOGIN PASSWORD 'secret';"),
+    ),
+    (
+        "wave3_policy_weak_with_check",
+        replace_once(
+            "WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);",
+            "WITH CHECK (true);",
+        ),
+    ),
+    (
+        "wave3_remove_prune_owner",
+        remove_line(
+            "ALTER FUNCTION runtime.prune_dispatched_outbox(core.jixia_uuidv7, TIMESTAMPTZ) OWNER TO jixia_outbox_worker;"
+        ),
     ),
 ]
 
@@ -390,6 +478,63 @@ def check_wave2_domain_boundaries(failures: list[str]) -> None:
                     print(f"NEGATIVE_WAVE2_DOMAIN_REJECTED case={name} rc={result.returncode}")
 
 
+def check_domain_events_boundaries(failures: list[str]) -> None:
+    cases = [
+        (
+            "domain_events_sqlx",
+            "dependencies",
+            "sqlx.workspace = true\n",
+            "crates/domain-events production dependencies must be exactly",
+        ),
+        (
+            "domain_events_cross_domain",
+            "dependencies",
+            'jixia-domain-identity = { path = "../domain-identity" }\n',
+            "crates/domain-events production dependencies must be exactly",
+        ),
+        (
+            "domain_events_remove_thiserror",
+            "remove_thiserror",
+            None,
+            "crates/domain-events production dependencies must be exactly",
+        ),
+        (
+            "domain_events_dev_dependency",
+            "dev_dependencies",
+            "serde_json.workspace = true\n",
+            "crates/domain-events dev dependencies not allowed",
+        ),
+    ]
+    for name, kind, addition, expected in cases:
+        with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
+            snapshot = copy_snapshot(Path(temp))
+            manifest = snapshot / "crates/domain-events/Cargo.toml"
+            original = manifest.read_text(encoding="utf-8")
+            if kind == "remove_thiserror":
+                mutated = original.replace("thiserror.workspace = true\n", "", 1)
+                if mutated == original:
+                    failures.append(f"{name}: mutation setup failed to remove thiserror")
+                    continue
+            elif kind == "dev_dependencies":
+                marker = "[dev-dependencies]\n"
+                if marker not in original:
+                    failures.append(f"{name}: missing dev-dependencies table")
+                    continue
+                mutated = original.replace(marker, marker + addition, 1)
+            else:
+                marker = "[dependencies]\n"
+                if marker not in original:
+                    failures.append(f"{name}: missing dependencies table")
+                    continue
+                mutated = original.replace(marker, marker + addition, 1)
+            manifest.write_text(mutated, encoding="utf-8")
+            result = run_guardrails(snapshot)
+            if result.returncode == 0 or expected not in result.stdout or "Traceback" in result.stderr:
+                failures.append(f"{name}: domain-events dependency boundary was not rejected correctly")
+            else:
+                print(f"NEGATIVE_DOMAIN_EVENTS_REJECTED case={name} rc={result.returncode}")
+
+
 def check_legacy_guard_negative_cases(failures: list[str]) -> None:
     cases = [
         (
@@ -451,20 +596,24 @@ def main() -> int:
     check_dependency_boundaries(failures)
     check_domain_space_boundaries(failures)
     check_wave2_domain_boundaries(failures)
+    check_domain_events_boundaries(failures)
     check_legacy_guard_negative_cases(failures)
     check_wave3_contract_negative_cases(failures)
     for name, mutate in CASES:
         check_negative_case(name, mutate, failures)
     for name, mutate in CASES_0003:
         check_negative_case(name, mutate, failures, MIGRATION_0003)
+    for name, mutate in CASES_0004:
+        check_negative_case(name, mutate, failures, MIGRATION_0004)
     if failures:
         print(f"NEGATIVE_GUARDRAIL_SUITE_FAILED ({len(failures)} failures):")
         for failure in failures:
             print(f"  - {failure}")
         return 1
-    print(
-        f"NEGATIVE_GUARDRAIL_SUITE_OK cases={len(CASES) + len(CASES_0003) + len(WAVE3_CASES) + 5} baseline=valid"
+    total_cases = (
+        len(CASES) + len(CASES_0003) + len(CASES_0004) + len(WAVE3_CASES) + 5 + 4
     )
+    print(f"NEGATIVE_GUARDRAIL_SUITE_OK cases={total_cases} baseline=valid")
     return 0
 
 
