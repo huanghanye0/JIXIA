@@ -100,14 +100,67 @@ fn openapi_security_boundaries_are_exact() {
         whitelist_found, expected,
         "unauthenticated whitelist drifted"
     );
-    assert!(
-        operation_count >= 50,
-        "expected full Phase 1 endpoint coverage"
+    assert_eq!(
+        operation_count, 62,
+        "expected exact Phase 1 endpoint coverage"
     );
     println!(
         "OPENAPI_SECURITY_OK operations={} whitelist={}",
         operation_count,
         whitelist_found.len()
+    );
+}
+
+#[test]
+fn openapi_mutating_operations_declare_idempotency_key() {
+    let document = load_openapi();
+    let paths = document
+        .get("paths")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("missing paths"));
+    let mutating_methods = ["post", "put", "patch", "delete"];
+    let mut mutating_count = 0usize;
+    for (path, item) in paths {
+        let item_map = match item.as_object() {
+            Some(map) => map,
+            None => panic!("path item {path} is not an object"),
+        };
+        let path_parameters = item_map
+            .get("parameters")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for method in mutating_methods {
+            let operation = match item_map.get(method) {
+                Some(operation) => operation,
+                None => continue,
+            };
+            mutating_count += 1;
+            let operation_parameters = operation
+                .get("parameters")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let declares_idempotency = operation_parameters
+                .iter()
+                .chain(path_parameters.iter())
+                .any(|parameter| {
+                    parameter.get("$ref").and_then(Value::as_str)
+                        == Some("#/components/parameters/IdempotencyKey")
+                });
+            assert!(
+                declares_idempotency,
+                "mutating operation {method} {path} must reference #/components/parameters/IdempotencyKey"
+            );
+        }
+    }
+    assert_eq!(
+        mutating_count, 36,
+        "expected exactly 36 mutating operations"
+    );
+    println!(
+        "OPENAPI_IDEMPOTENCY_OK mutating_operations={} idempotency_key_refs={}",
+        mutating_count, mutating_count
     );
 }
 
