@@ -235,6 +235,23 @@ async function stopServer(server: ServerProcess): Promise<string> {
   return server.logs.join("\n");
 }
 
+const EXPECTED_OPERATION_COUNT = 62;
+const coveredOperations = new Set<string>();
+
+function normalizeOperationPath(path: string): string {
+  const withoutQuery = path.split("?")[0] ?? path;
+  return withoutQuery
+    .split("/")
+    .map((segment) =>
+      /^(?:tnt|org|usr|agt|svc|crd|spc|mbr|pol|cfg|rol|prm|asn|del|res|aud|evt|apr|run)_/.test(
+        segment,
+      )
+        ? "{}"
+        : segment,
+    )
+    .join("/");
+}
+
 async function api(
   baseUrl: string,
   method: string,
@@ -242,6 +259,9 @@ async function api(
   headers: Record<string, string>,
   body: unknown,
 ): Promise<ApiResponse> {
+  coveredOperations.add(
+    `${method.toUpperCase()} ${normalizeOperationPath(path)}`,
+  );
   const requestHeaders: Record<string, string> = { ...headers };
   if (body !== undefined) {
     requestHeaders["Content-Type"] = "application/json";
@@ -359,6 +379,41 @@ async function main(): Promise<void> {
   const baseUrl = server.baseUrl;
   const tokens: string[] = [];
   try {
+    const healthzResponse = recordExchange(
+      "healthz",
+      "none",
+      await api(baseUrl, "GET", "/healthz", {}, undefined),
+      200,
+      "application/json",
+    );
+    const healthzValue = objectValue(healthzResponse.value, "healthz");
+    if (healthzValue["status"] !== "ok") {
+      throw new Error(
+        `healthz: expected status ok, got ${String(healthzValue["status"])}`,
+      );
+    }
+    const readyzResponse = recordExchange(
+      "readyz",
+      "none",
+      await api(baseUrl, "GET", "/readyz", {}, undefined),
+      200,
+      "application/json",
+    );
+    const readyzValue = objectValue(readyzResponse.value, "readyz");
+    if (readyzValue["status"] !== "ready") {
+      throw new Error(
+        `readyz: expected status ready, got ${String(readyzValue["status"])}`,
+      );
+    }
+    const serverVersionNum = readyzValue["server_version_num"];
+    if (
+      typeof serverVersionNum !== "number" ||
+      !Number.isInteger(serverVersionNum)
+    ) {
+      throw new Error(
+        `readyz: expected integer server_version_num, got ${String(serverVersionNum)}`,
+      );
+    }
     const bodyA = {
       slug: slugA,
       name: "Live Differential Tenant A",
@@ -2236,8 +2291,14 @@ async function main(): Promise<void> {
     }
     process.exit(1);
   }
+  if (coveredOperations.size !== EXPECTED_OPERATION_COUNT) {
+    console.error(
+      `LIVE_THREE_WAY_DIFFERENTIAL_FAILED exchanges=${String(exchanges.length)} operations=${String(coveredOperations.size)}/${String(EXPECTED_OPERATION_COUNT)} mismatches=0`,
+    );
+    process.exit(1);
+  }
   console.log(
-    `LIVE_THREE_WAY_DIFFERENTIAL_OK exchanges=${String(exchanges.length)} schemas=${String(schemaSet.size)} problems=${String(problemCount)} engines=3 accepted=${String(accepted)} mismatches=0`,
+    `LIVE_THREE_WAY_DIFFERENTIAL_OK exchanges=${String(exchanges.length)} schemas=${String(schemaSet.size)} problems=${String(problemCount)} engines=3 accepted=${String(accepted)} operations=${String(coveredOperations.size)}/${String(EXPECTED_OPERATION_COUNT)} mismatches=0`,
   );
 }
 

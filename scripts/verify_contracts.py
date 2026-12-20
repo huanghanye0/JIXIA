@@ -126,6 +126,11 @@ WHITELIST = {
 }
 
 HTTP_METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"]
+MUTATING_METHODS = ["post", "put", "patch", "delete"]
+EXPECTED_OPENAPI_PATHS = 43
+EXPECTED_OPENAPI_OPERATIONS = 62
+EXPECTED_MUTATING_OPERATIONS = 36
+IDEMPOTENCY_KEY_PARAMETER_REF = "#/components/parameters/IdempotencyKey"
 
 REQUIRED_OPENAPI_PATHS = [
     "/healthz", "/readyz", "/api/v1/auth/login", "/api/v1/auth/register",
@@ -1198,8 +1203,45 @@ def check_openapi(failures: list[str]) -> None:
         failures.append(f"OpenAPI security whitelist mismatch: {sorted(found_whitelist)}")
     if len(operation_ids) != len(set(operation_ids)):
         failures.append("OpenAPI contains duplicate operationId values")
-    if operation_count < 50:
-        failures.append(f"OpenAPI operation count too small: {operation_count}")
+    if len(paths) != EXPECTED_OPENAPI_PATHS:
+        failures.append(
+            f"OpenAPI path count must be exactly {EXPECTED_OPENAPI_PATHS}, found {len(paths)}"
+        )
+    if operation_count != EXPECTED_OPENAPI_OPERATIONS:
+        failures.append(
+            f"OpenAPI operation count must be exactly {EXPECTED_OPENAPI_OPERATIONS}, found {operation_count}"
+        )
+    mutating_count = 0
+    for path_key, path_item in paths.items():
+        if not isinstance(path_item, dict):
+            continue
+        path_parameters = path_item.get("parameters", [])
+        if not isinstance(path_parameters, list):
+            path_parameters = []
+        for method in MUTATING_METHODS:
+            operation = path_item.get(method)
+            if operation is None:
+                continue
+            mutating_count += 1
+            operation_parameters = operation.get("parameters", [])
+            if not isinstance(operation_parameters, list):
+                failures.append(
+                    f"OpenAPI mutating operation {method.upper()} {path_key} parameters is not a list"
+                )
+                continue
+            declares_idempotency = any(
+                isinstance(parameter, dict)
+                and parameter.get("$ref") == IDEMPOTENCY_KEY_PARAMETER_REF
+                for parameter in operation_parameters + path_parameters
+            )
+            if not declares_idempotency:
+                failures.append(
+                    f"OpenAPI mutating operation {method.upper()} {path_key} must reference {IDEMPOTENCY_KEY_PARAMETER_REF}"
+                )
+    if mutating_count != EXPECTED_MUTATING_OPERATIONS:
+        failures.append(
+            f"OpenAPI mutating operation count must be exactly {EXPECTED_MUTATING_OPERATIONS}, found {mutating_count}"
+        )
     for required_path in REQUIRED_OPENAPI_PATHS:
         if required_path not in paths:
             failures.append(f"OpenAPI missing required path {required_path}")
@@ -1320,6 +1362,88 @@ def check_openapi(failures: list[str]) -> None:
         failures.append("OpenAPI Limit parameter constraints mismatch")
     if "Cursor" not in parameters:
         failures.append("OpenAPI missing Cursor pagination parameter")
+
+
+LIVE_DIFFERENTIAL_FILE = "packages/api-client/scripts/live_differential.ts"
+LIVE_API_CALL_PATTERN = re.compile(
+    r'\bapi\(\s*baseUrl\s*,\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*(?:"([^"]+)"|`([^`]+)`)'
+)
+
+
+def normalize_openapi_path(path: str) -> str:
+    return re.sub(r"\{[^/{}]+\}", "{}", path)
+
+
+ID_SEGMENT_PATTERN = re.compile(
+    r"^(?:tnt|org|usr|agt|svc|crd|spc|mbr|pol|cfg|rol|prm|asn|del|res|aud|evt|apr|run)_"
+)
+
+
+def normalize_live_ts_path(path: str) -> str:
+    without_query = path.split("?", 1)[0]
+    with_placeholders = re.sub(r"\$\{[^}]*\}", "{}", without_query)
+    return "/".join(
+        "{}" if ID_SEGMENT_PATTERN.match(segment) else segment
+        for segment in with_placeholders.split("/")
+    )
+
+
+def check_live_differential_coverage(failures: list[str]) -> None:
+    openapi_path = ROOT / "contracts/openapi/v1/core-api.yaml"
+    script_path = ROOT / LIVE_DIFFERENTIAL_FILE
+    if not openapi_path.is_file():
+        failures.append("missing contracts/openapi/v1/core-api.yaml")
+        return
+    if not script_path.is_file():
+        failures.append(f"missing {LIVE_DIFFERENTIAL_FILE}")
+        return
+    try:
+        document = parse_yaml_subset(openapi_path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        failures.append(f"failed to parse core-api.yaml with subset parser: {error}")
+        return
+    paths = document.get("paths", {})
+    if not isinstance(paths, dict):
+        failures.append("OpenAPI paths must be a mapping")
+        return
+    if len(paths) != EXPECTED_OPENAPI_PATHS:
+        failures.append(
+            f"OpenAPI path count must be exactly {EXPECTED_OPENAPI_PATHS}, found {len(paths)}"
+        )
+    expected_operations: set[tuple[str, str]] = set()
+    for path_key, path_item in paths.items():
+        if not isinstance(path_item, dict):
+            failures.append(f"OpenAPI path {path_key} is not a mapping")
+            continue
+        for method in HTTP_METHODS:
+            if path_item.get(method) is None:
+                continue
+            expected_operations.add(
+                (method.upper(), normalize_openapi_path(path_key))
+            )
+    if len(expected_operations) != EXPECTED_OPENAPI_OPERATIONS:
+        failures.append(
+            "OpenAPI normalized operation count must be exactly "
+            f"{EXPECTED_OPENAPI_OPERATIONS}, found {len(expected_operations)}"
+        )
+    script_text = script_path.read_text(encoding="utf-8")
+    covered_operations: set[tuple[str, str]] = set()
+    for match in LIVE_API_CALL_PATTERN.finditer(script_text):
+        method = match.group(1)
+        raw_path = match.group(2) if match.group(2) is not None else match.group(3)
+        covered_operations.add((method, normalize_live_ts_path(raw_path)))
+    missing = sorted(expected_operations - covered_operations)
+    if missing:
+        formatted = ", ".join(f"{method} {path}" for method, path in missing)
+        failures.append(
+            f"live_differential.ts missing {len(missing)} OpenAPI operations: {formatted}"
+        )
+    unexpected = sorted(covered_operations - expected_operations)
+    if unexpected:
+        formatted = ", ".join(f"{method} {path}" for method, path in unexpected)
+        failures.append(
+            f"live_differential.ts covers {len(unexpected)} operations absent from OpenAPI: {formatted}"
+        )
 
 
 def check_schemas_and_fixtures(failures: list[str]) -> None:
@@ -1776,6 +1900,7 @@ def main() -> int:
     check_foundation_index(failures, link_map)
     check_ci(failures)
     check_openapi(failures)
+    check_live_differential_coverage(failures)
     check_schemas_and_fixtures(failures)
     check_rust_and_deps(failures)
     check_prefixes_and_ids(failures)

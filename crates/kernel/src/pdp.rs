@@ -8,9 +8,9 @@ use crate::{DbPools, KernelError, PgTenantTx};
 use jiff_sqlx::Timestamp as SqlTimestamp;
 use jixia_contracts::{
     ApprovalRequestId, AuthorizationRequest, CapabilityId, Decision, DelegationEvaluation,
-    DelegationGrant, ErrorCode, MemberRole, OrganizationId, PolicyEffect, PolicyRule, Principal,
-    PrincipalId, PrincipalKind, PrincipalStatus, ResourceScope, RiskLevel, ScopeKind, SpaceId,
-    SpaceStatus, TenantId, UtcTimestamp, UuidString, Visibility,
+    DelegationGrant, DenyReason, ErrorCode, MemberRole, OrganizationId, PolicyEffect, PolicyRule,
+    Principal, PrincipalId, PrincipalKind, PrincipalStatus, ResourceScope, RiskLevel, ScopeKind,
+    SpaceId, SpaceStatus, TenantId, UtcTimestamp, UuidString, Visibility,
 };
 use jixia_domain_authz::{
     attenuated_capabilities, default_risk_level, direct_effective_capabilities,
@@ -568,6 +568,19 @@ pub(crate) struct PepEvaluationContext<'a> {
     pub scope: &'a ResourceScope,
 }
 
+fn denied_evaluation_error(evaluation: &PdpEvaluation) -> KernelError {
+    match &evaluation.decision {
+        Decision::Deny(DenyReason::SpaceDeleted) => KernelError::Request {
+            code: ErrorCode::NotFound,
+            detail: "resource not found",
+        },
+        _ => KernelError::Request {
+            code: ErrorCode::Forbidden,
+            detail: "forbidden",
+        },
+    }
+}
+
 pub(crate) async fn resolve_pep_evaluation<'pool>(
     pools: &'pool DbPools,
     tx: PgTenantTx<'pool>,
@@ -597,10 +610,7 @@ pub(crate) async fn resolve_pep_evaluation<'pool>(
                 },
             )
             .await?;
-            Err(KernelError::Request {
-                code: ErrorCode::Forbidden,
-                detail: "forbidden",
-            })
+            Err(denied_evaluation_error(&evaluation))
         }
         Decision::RequireApproval => {
             let tenant_id = tx.tenant_id();
@@ -1275,6 +1285,49 @@ impl BatchPdpEvaluator {
                 }))
             }
             _ => Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn denied(reason: DenyReason) -> PdpEvaluation {
+        PdpEvaluation {
+            decision: Decision::Deny(reason),
+            reason_code: "authz.deny",
+            delegated_by_principal_id: None,
+        }
+    }
+
+    #[test]
+    fn space_deleted_denial_maps_to_not_found() {
+        let error = denied_evaluation_error(&denied(DenyReason::SpaceDeleted));
+        match error {
+            KernelError::Request { code, detail } => {
+                assert_eq!(code, ErrorCode::NotFound);
+                assert_eq!(detail, "resource not found");
+            }
+            other => panic!("unexpected kernel error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn other_denials_map_to_forbidden() {
+        for reason in [
+            DenyReason::PrincipalNotActive,
+            DenyReason::ExplicitDeny,
+            DenyReason::CapabilityNotGranted,
+        ] {
+            let error = denied_evaluation_error(&denied(reason));
+            match error {
+                KernelError::Request { code, detail } => {
+                    assert_eq!(code, ErrorCode::Forbidden);
+                    assert_eq!(detail, "forbidden");
+                }
+                other => panic!("unexpected kernel error: {other:?}"),
+            }
         }
     }
 }
