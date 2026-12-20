@@ -19,7 +19,9 @@ use std::error::Error;
 use std::future::Future;
 use std::pin::Pin;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -327,14 +329,58 @@ fn make_dispatcher(
     policy: BackoffPolicy,
     batch_size: u32,
 ) -> Result<OutboxDispatcher, KernelError> {
+    make_dispatcher_with_timing(
+        pools,
+        transport,
+        policy,
+        batch_size,
+        Duration::from_millis(100),
+        Duration::from_secs(3600),
+    )
+}
+
+fn make_dispatcher_with_timing(
+    pools: Arc<DbPools>,
+    transport: Arc<dyn EventTransport>,
+    policy: BackoffPolicy,
+    batch_size: u32,
+    idle_wait: Duration,
+    retention_interval: Duration,
+) -> Result<OutboxDispatcher, KernelError> {
     OutboxDispatcher::new(
         pools,
         transport,
         policy,
         batch_size,
-        std::time::Duration::from_millis(100),
-        std::time::Duration::from_secs(3600),
+        idle_wait,
+        retention_interval,
     )
+}
+
+async fn shutdown_future(stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::SeqCst) {
+        sqlx::__rt::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+struct SlowTransport {
+    delivered: Arc<AtomicUsize>,
+    delay: Duration,
+}
+
+impl EventTransport for SlowTransport {
+    fn deliver<'a>(
+        &'a self,
+        _envelope: &'a EventEnvelope,
+    ) -> Pin<Box<dyn Future<Output = Result<DeliveryReceipt, DeliveryError>> + Send + 'a>> {
+        let delivered = Arc::clone(&self.delivered);
+        let delay = self.delay;
+        Box::pin(async move {
+            sqlx::__rt::sleep(delay).await;
+            delivered.fetch_add(1, Ordering::SeqCst);
+            Ok(DeliveryReceipt { accepted: true })
+        })
+    }
 }
 
 fn replace_url_credentials(url: &str, username: &str, password: &str) -> String {
@@ -1695,5 +1741,255 @@ fn wave3_outbox_receipt_force_rls_mutation_gate() {
     });
     if let Err(error) = outcome {
         panic!("wave3 outbox receipt mutation gate failed: {error}");
+    }
+}
+
+#[test]
+fn wave3_outbox_run_forever_locked_due_row_does_not_busy_spin() {
+    let Some(env) = support::load() else {
+        return;
+    };
+    let _guard = serial_guard();
+    let outcome = sqlx::test_block_on(async move {
+        run_migrations(&env.migrator_url).await?;
+        let superuser = connect_superuser(&env.migrator_url).await?;
+        let seed = seed_tenant(&superuser).await?;
+        let pools = Arc::new(DbPools::connect(&env.app_url, &env.app_url).await?);
+        let transport = TestTransport::new();
+        let event_id = insert_event(
+            &superuser,
+            SeedEvent::valid(seed.tenant_id, Some(seed.actor_id), "resource.created")?,
+        )
+        .await?;
+
+        let lock_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&env.migrator_url)
+            .await?;
+        let mut lock_tx = lock_pool.begin().await?;
+        let locked: Option<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT id FROM core.outbox_events \
+             WHERE tenant_id = $1::core.jixia_uuidv7 AND id = $2::core.jixia_uuidv7 \
+             FOR UPDATE",
+        )
+        .bind(seed.tenant_id.as_uuid())
+        .bind(event_id.as_uuid())
+        .fetch_optional(&mut *lock_tx)
+        .await?;
+        assert!(locked.is_some(), "due event must be lockable");
+
+        let policy = BackoffPolicy::new(5, 1000, 3_600_000)?;
+        let drain = make_dispatcher(
+            Arc::clone(&pools),
+            Arc::new(TestTransport::new()),
+            policy,
+            50,
+        )?;
+        loop {
+            let report = drain.run_once().await?;
+            if report.delivered == 0 && report.retried == 0 && report.dead_lettered == 0 {
+                break;
+            }
+        }
+
+        let baseline_commits: i64 = sqlx::query_scalar(
+            "SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_one(&superuser)
+        .await?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let dispatcher = Arc::new(make_dispatcher_with_timing(
+            Arc::clone(&pools),
+            Arc::new(transport.clone()),
+            policy,
+            50,
+            Duration::from_millis(200),
+            Duration::from_secs(3600),
+        )?);
+        let task_stop = Arc::clone(&stop);
+        let task =
+            sqlx::__rt::spawn(
+                async move { dispatcher.run_forever(shutdown_future(task_stop)).await },
+            );
+
+        sqlx::__rt::sleep(Duration::from_millis(1200)).await;
+        let after_commits: i64 = sqlx::query_scalar(
+            "SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_one(&superuser)
+        .await?;
+        let commit_delta = after_commits - baseline_commits;
+        println!("W3_SPIN_LOCKED_DUE_COMMIT_DELTA={commit_delta}");
+        assert!(
+            commit_delta <= 60,
+            "run_forever busy-spun while due row was locked: xact_commit delta {commit_delta} in 1.2s with idle_wait=200ms"
+        );
+        assert!(
+            !transport.delivered_ids().contains(&event_id),
+            "locked due event must not be delivered before lock release"
+        );
+
+        lock_tx.rollback().await?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut delivered = false;
+        while Instant::now() < deadline {
+            if transport.delivered_ids().contains(&event_id) {
+                delivered = true;
+                break;
+            }
+            sqlx::__rt::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            delivered,
+            "event was not delivered promptly after lock release"
+        );
+        let state = event_state(&superuser, seed.tenant_id, event_id).await?;
+        assert_eq!(state.status, "dispatched");
+        assert_eq!(state.attempts, 1);
+
+        stop.store(true, Ordering::SeqCst);
+        task.await?;
+        cleanup_events(&superuser, seed.tenant_id).await?;
+        lock_pool.close().await;
+        pools.close().await;
+        superuser.close().await;
+        Ok::<(), Box<dyn Error>>(())
+    });
+    if let Err(error) = outcome {
+        panic!("wave3 outbox run_forever locked row spin test failed: {error}");
+    }
+}
+
+#[test]
+fn wave3_outbox_retention_not_starved_by_continuous_dispatch() {
+    let Some(env) = support::load() else {
+        return;
+    };
+    let _guard = serial_guard();
+    let outcome = sqlx::test_block_on(async move {
+        run_migrations(&env.migrator_url).await?;
+        let superuser = connect_superuser(&env.migrator_url).await?;
+        let seed = seed_tenant(&superuser).await?;
+        let pools = Arc::new(DbPools::connect(&env.app_url, &env.app_url).await?);
+        let old_dispatched = {
+            let mut spec =
+                SeedEvent::valid(seed.tenant_id, Some(seed.actor_id), "resource.created")?;
+            spec.status = "dispatched";
+            spec.attempts = 1;
+            spec.dispatched_offset_secs =
+                Some(-(f64::from(OUTBOX_DISPATCHED_RETENTION_DAYS as i32) * 86_400.0) - 86_400.0);
+            insert_event(&superuser, spec).await?
+        };
+        sqlx::query(
+            "INSERT INTO runtime.outbox_consumer_receipts (tenant_id, consumer_name, event_id) \
+             VALUES ($1, 'retention.busy', $2)",
+        )
+        .bind(seed.tenant_id.as_uuid())
+        .bind(old_dispatched.as_uuid())
+        .execute(&superuser)
+        .await?;
+        let payload = serde_json::json!({
+            "entity_type": "resource",
+            "entity_id": "res_01900000-0000-7000-8000-000000000107",
+            "operation": "created"
+        });
+        sqlx::query(
+            "INSERT INTO core.outbox_events \
+             (tenant_id, event_type, event_version, correlation_id, hop_count, payload, status, attempts, available_at) \
+             SELECT $1, 'resource.created', 1, uuidv7(), 0, $2, 'pending', 0, now() \
+             FROM generate_series(1, 4000)",
+        )
+        .bind(seed.tenant_id.as_uuid())
+        .bind(&payload)
+        .execute(&superuser)
+        .await?;
+
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let transport = SlowTransport {
+            delivered: Arc::clone(&delivered),
+            delay: Duration::from_millis(50),
+        };
+        let policy = BackoffPolicy::new(5, 1000, 3_600_000)?;
+        let dispatcher = Arc::new(make_dispatcher_with_timing(
+            Arc::clone(&pools),
+            Arc::new(transport),
+            policy,
+            25,
+            Duration::from_millis(50),
+            Duration::from_secs(60),
+        )?);
+        let stop = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let task_stop = Arc::clone(&stop);
+        let task =
+            sqlx::__rt::spawn(
+                async move { dispatcher.run_forever(shutdown_future(task_stop)).await },
+            );
+        let deadline = Instant::now() + Duration::from_secs(70);
+        let mut cleaned = false;
+        while Instant::now() < deadline {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM core.outbox_events \
+                 WHERE tenant_id = $1 AND id = $2)",
+            )
+            .bind(seed.tenant_id.as_uuid())
+            .bind(old_dispatched.as_uuid())
+            .fetch_one(&superuser)
+            .await?;
+            if !exists {
+                cleaned = true;
+                break;
+            }
+            sqlx::__rt::sleep(Duration::from_millis(100)).await;
+        }
+        let elapsed = started.elapsed();
+        let delivered_at_cleanup = delivered.load(Ordering::SeqCst);
+        let remaining_pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM core.outbox_events WHERE tenant_id = $1 AND status = 'pending'",
+        )
+        .bind(seed.tenant_id.as_uuid())
+        .fetch_one(&superuser)
+        .await?;
+        stop.store(true, Ordering::SeqCst);
+        task.await?;
+        if !cleaned {
+            return Err(format!(
+                "retention cleanup starved under continuous dispatch: elapsed_ms={} delivered={delivered_at_cleanup} remaining_pending={remaining_pending}",
+                elapsed.as_millis()
+            )
+            .into());
+        }
+        assert!(
+            delivered_at_cleanup > 0,
+            "workload must be continuously dispatching when retention runs"
+        );
+        assert!(
+            remaining_pending > 0,
+            "workload must still be busy when retention runs"
+        );
+        let old_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM runtime.outbox_consumer_receipts WHERE tenant_id = $1 AND event_id = $2",
+        )
+        .bind(seed.tenant_id.as_uuid())
+        .bind(old_dispatched.as_uuid())
+        .fetch_one(&superuser)
+        .await?;
+        assert_eq!(
+            old_receipts, 0,
+            "retention must delete the old event receipt"
+        );
+        println!(
+            "W3_RETENTION_BUSY_NO_STARVATION elapsed_ms={} delivered={} remaining_pending={}",
+            elapsed.as_millis(),
+            delivered_at_cleanup,
+            remaining_pending
+        );
+        cleanup_events(&superuser, seed.tenant_id).await?;
+        pools.close().await;
+        superuser.close().await;
+        Ok::<(), Box<dyn Error>>(())
+    });
+    if let Err(error) = outcome {
+        panic!("wave3 outbox retention busy starvation test failed: {error}");
     }
 }

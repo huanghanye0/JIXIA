@@ -171,16 +171,8 @@ impl OutboxDispatcher {
             if shutdown.is_complete() {
                 break;
             }
-            match self.run_once_inner(Some(&mut shutdown)).await {
-                Ok(report) => {
-                    error_streak = 0;
-                    if shutdown.is_complete() {
-                        break;
-                    }
-                    if report.delivered > 0 || report.retried > 0 || report.dead_lettered > 0 {
-                        continue;
-                    }
-                }
+            let report = match self.run_once_inner(Some(&mut shutdown)).await {
+                Ok(report) => report,
                 Err(error) => {
                     if !is_transient_dispatch_error(&error) {
                         tracing::error!(error = %error, "outbox_dispatcher_fatal_error");
@@ -194,7 +186,12 @@ impl OutboxDispatcher {
                     }
                     continue;
                 }
+            };
+            error_streak = 0;
+            if shutdown.is_complete() {
+                break;
             }
+            let round_busy = report.delivered > 0 || report.retried > 0 || report.dead_lettered > 0;
             let (now_ms, due_ms) = match db_clock_and_next_due(&self.pools).await {
                 Ok(values) => values,
                 Err(error) => {
@@ -254,10 +251,16 @@ impl OutboxDispatcher {
                 }
                 continue;
             }
+            if round_busy {
+                continue;
+            }
             let idle_cap = i64::try_from(self.idle_wait.as_millis()).unwrap_or(i64::MAX);
             let mut wait_ms = idle_cap;
             if let Some(due_ms) = due_ms {
-                wait_ms = wait_ms.min(due_ms.saturating_sub(now_ms).max(0));
+                let until_due = due_ms.saturating_sub(now_ms);
+                if until_due > 0 {
+                    wait_ms = wait_ms.min(until_due);
+                }
             }
             wait_ms = wait_ms.min(retention_deadline_ms.saturating_sub(now_ms).max(0));
             if wait_ms <= 0 {
@@ -589,20 +592,14 @@ async fn next_retention_deadline_ms(
 }
 
 async fn wait_for_shutdown(shutdown: &mut ShutdownSignal, duration: Duration) -> bool {
-    if shutdown.is_complete() {
-        return true;
-    }
     let sleep = sqlx::__rt::sleep(duration);
     let mut sleep = std::pin::pin!(sleep);
     std::future::poll_fn(|context| {
-        if shutdown.is_complete() {
+        if shutdown.poll_complete(context) {
             return Poll::Ready(true);
         }
         if sleep.as_mut().poll(context).is_ready() {
-            return Poll::Ready(shutdown.is_complete());
-        }
-        if shutdown.poll_complete(context) {
-            return Poll::Ready(true);
+            return Poll::Ready(false);
         }
         Poll::Pending
     })
