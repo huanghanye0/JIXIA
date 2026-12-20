@@ -1,4 +1,4 @@
-mod support;
+pub mod support;
 
 use jixia_contracts::{AuthSessionResponse, SystemTenantCreateResponse};
 use serde_json::json;
