@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::SocketAddr;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -153,12 +153,14 @@ pub struct RunningServer {
     child: Child,
     pub addr: SocketAddr,
     logs: Arc<Mutex<Vec<String>>>,
+    log_signal: Arc<(Mutex<()>, Condvar)>,
     readers: Vec<JoinHandle<()>>,
 }
 
 fn spawn_reader<R: Read + Send + 'static>(
     reader: R,
     logs: Arc<Mutex<Vec<String>>>,
+    log_signal: Arc<(Mutex<()>, Condvar)>,
     notify: mpsc::Sender<()>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
@@ -167,6 +169,12 @@ fn spawn_reader<R: Read + Send + 'static>(
             if let Ok(mut collected) = logs.lock() {
                 collected.push(line);
             }
+            let (lock, condvar) = &*log_signal;
+            let _guard = match lock.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            condvar.notify_all();
             let _ = notify.send(());
         }
     })
@@ -213,10 +221,16 @@ pub fn spawn_server(
     let stdout = child.stdout.take().ok_or("missing server stdout pipe")?;
     let stderr = child.stderr.take().ok_or("missing server stderr pipe")?;
     let logs = Arc::new(Mutex::new(Vec::new()));
+    let log_signal = Arc::new((Mutex::new(()), Condvar::new()));
     let (notify, receiver) = mpsc::channel();
     let readers = vec![
-        spawn_reader(stdout, Arc::clone(&logs), notify.clone()),
-        spawn_reader(stderr, Arc::clone(&logs), notify),
+        spawn_reader(
+            stdout,
+            Arc::clone(&logs),
+            Arc::clone(&log_signal),
+            notify.clone(),
+        ),
+        spawn_reader(stderr, Arc::clone(&logs), log_signal.clone(), notify),
     ];
     let deadline = Instant::now() + Duration::from_secs(20);
     let addr = loop {
@@ -251,8 +265,16 @@ pub fn spawn_server(
         child,
         addr,
         logs,
+        log_signal,
         readers,
     })
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 pub struct GracefulStop {
@@ -269,6 +291,44 @@ impl RunningServer {
             .unwrap_or_default()
     }
 
+    pub fn wait_for_log_line<F>(&self, predicate: F, timeout: Duration) -> TestResult<String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let deadline = Instant::now() + timeout;
+        let (lock, condvar) = &*self.log_signal;
+        let mut guard = lock
+            .lock()
+            .map_err(|poisoned| format!("log signal lock poisoned: {poisoned}"))?;
+        loop {
+            {
+                let collected = self
+                    .logs
+                    .lock()
+                    .map_err(|poisoned| format!("log buffer lock poisoned: {poisoned}"))?;
+                if let Some(line) = collected.iter().find(|line| predicate(line)) {
+                    return Ok(line.clone());
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                let collected = self
+                    .logs
+                    .lock()
+                    .map_err(|poisoned| format!("log buffer lock poisoned: {poisoned}"))?;
+                return Err(format!(
+                    "timed out waiting for server log line; logs:\n{}",
+                    collected.join("\n")
+                )
+                .into());
+            }
+            let (new_guard, _) = condvar
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .map_err(|poisoned| format!("log signal wait poisoned: {poisoned}"))?;
+            guard = new_guard;
+        }
+    }
+
     #[cfg(unix)]
     pub fn stop_graceful(mut self) -> TestResult<GracefulStop> {
         let pid = self.child.id().to_string();
@@ -276,7 +336,7 @@ impl RunningServer {
         if !kill_status.success() {
             let _ = self.child.kill();
             let _ = self.child.wait();
-            for reader in self.readers {
+            for reader in std::mem::take(&mut self.readers) {
                 let _ = reader.join();
             }
             return Err(format!("kill -TERM {pid} failed with status {kill_status}").into());
@@ -289,7 +349,7 @@ impl RunningServer {
             if Instant::now() >= deadline {
                 let _ = self.child.kill();
                 let _ = self.child.wait();
-                for reader in self.readers {
+                for reader in std::mem::take(&mut self.readers) {
                     let _ = reader.join();
                 }
                 let text = self
@@ -301,7 +361,7 @@ impl RunningServer {
             }
             thread::sleep(Duration::from_millis(20));
         };
-        for reader in self.readers {
+        for reader in std::mem::take(&mut self.readers) {
             let _ = reader.join();
         }
         let logs = self
@@ -320,7 +380,7 @@ impl RunningServer {
     pub fn stop_graceful(mut self) -> TestResult<GracefulStop> {
         let _ = self.child.kill();
         let exit_status = self.child.wait()?;
-        for reader in self.readers {
+        for reader in std::mem::take(&mut self.readers) {
             let _ = reader.join();
         }
         let logs = self
@@ -338,7 +398,7 @@ impl RunningServer {
     pub fn stop(mut self) -> TestResult<String> {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        for reader in self.readers {
+        for reader in std::mem::take(&mut self.readers) {
             let _ = reader.join();
         }
         let text = self
