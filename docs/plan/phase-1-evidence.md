@@ -370,17 +370,19 @@ Dual-source verification across concurrency and retention probes:
 
 ## CI Jobs
 
-`.github/workflows/ci.yml` defines the five frozen jobs. Local equivalents of
-every step passed in the verification run above:
+`.github/workflows/ci.yml` defines the five frozen jobs. GitHub Actions run
+`50839621782` (https://github.com/huanghanye0/JIXIA/actions/runs/50839621782)
+completed with conclusion `success` on head
+`a372500fcda87fcb1d5643a1b57d170e342c8077459fb63f661a1d8903c8a694` with all
+five jobs green, matching the local equivalents of every step:
 
-| Job identifier | Name | Key steps verified | Local status |
-|---|---|---|---|
-| `rust-contracts-and-deny` | Rust Contracts, Typestate compile_fail, PBT, Clippy and Cargo-Deny | fmt, clippy, cargo-deny, 1,000-case workspace PBT | PASS |
-| `postgres19-rls-verify` | PostgreSQL 19 Core Schema DDL, Fail-Closed FORCE RLS and Mutation Gate | core-schema.sql, verify-rls.sql, verify-rls-mutation.sql on `postgres:19-alpine3.25` | PASS |
-| `openapi-ts-zod-parity` | OpenAPI 3.1, TypeScript/Zod Codegen and Three-Way Differential Gate | frozen install, deterministic gen, clean diff, strict typecheck, static differential | PASS |
-| `spec-static-guardrails` | Foundation Spec Static Integrity, Link, Language and Guardrail Check | `python scripts/verify_contracts.py` | PASS |
-| `wave0-runtime-integration` | Phase 1 Runtime Integration, Concurrency RLS and Live Contract Differential | guardrails, negative suite, migration SHA-256, PostgreSQL 19 runtime tests, live 62/62 differential | PASS |
+| Job identifier | Name | Key steps verified | Local status | CI status (run 50839621782) |
+|---|---|---|---|---|
+| `rust-contracts-and-deny` | Rust Contracts, Typestate compile_fail, PBT, Clippy and Cargo-Deny | fmt, clippy, cargo-deny, 1,000-case workspace PBT | PASS | success (2m0s) |
+| `postgres19-rls-verify` | PostgreSQL 19 Core Schema DDL, Fail-Closed FORCE RLS and Mutation Gate | core-schema.sql, verify-rls.sql, verify-rls-mutation.sql on `postgres:19-alpine3.25` | PASS | success (34s) |
+| `openapi-ts-zod-parity` | OpenAPI 3.1, TypeScript/Zod Codegen and Three-Way Differential Gate | frozen install, deterministic gen, clean diff, strict typecheck, static differential | PASS | success (57s) |
+| `spec-static-guardrails` | Foundation Spec Static Integrity, Link, Language and Guardrail Check | `python scripts/verify_contracts.py` | PASS | success (7s) |
+| `wave0-runtime-integration` | Phase 1 Runtime Integration, Concurrency RLS and Live Contract Differential | guardrails, negative suite, migration SHA-256, PostgreSQL 19 runtime tests, live 62/62 differential | PASS | success (10m4s) |
 
-The pull request CI run evaluates the same five jobs on the pushed branch; its
-final check conclusions are recorded in the pull request checks and worker
-delivery report.
+The durations shown are the recorded CI job execution times; local verification
+also exercised the same five gates against PostgreSQL 19.
