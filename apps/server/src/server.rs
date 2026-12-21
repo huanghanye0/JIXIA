@@ -48,6 +48,8 @@ pub enum ServerError {
     Kernel(#[from] KernelError),
     #[error("server I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("maintenance error: {0}")]
+    Maintenance(String),
 }
 
 pub fn init_tracing(log_filter: &str) {

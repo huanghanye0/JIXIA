@@ -101,7 +101,7 @@ pagination with `ORDER BY id DESC` or `created_at DESC`.
 
 ## Runtime support objects (Phase 1)
 
-Migrations `0002`, `0003` and `0004` add objects under the `runtime` schema
+Migrations `0002` through `0005` add objects under the `runtime` schema
 without modifying the 17 core tables or their catalog:
 
 - `runtime.auth_sessions`: session tokens with tenant-prefixed indexes and
@@ -114,6 +114,11 @@ without modifying the 17 core tables or their catalog:
   (`ON DELETE CASCADE`), `ENABLE` and `FORCE ROW LEVEL SECURITY`, fail-closed
   tenant policy, `REVOKE ALL FROM PUBLIC` and `SELECT`/`INSERT` only for
   `jixia_app`.
+- `runtime.audit_archive_batches`: pre-archive metadata for privileged
+  audit hot retention with `ENABLE` and `FORCE ROW LEVEL SECURITY`, fail-closed
+  tenant policy, `REVOKE ALL FROM PUBLIC`, composite range/cutoff/lifecycle/
+  conservation checks, an index on `(tenant_id, status, exported_at DESC)` and
+  zero table or function privileges for `jixia_app`.
 - Role `jixia_outbox_worker`: `NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS
   NOLOGIN`, used only as owner of four `SECURITY DEFINER` functions with
   `search_path = pg_catalog`:
@@ -124,10 +129,27 @@ without modifying the 17 core tables or their catalog:
   prune function re-checks `app.current_tenant_id = p_tenant_id` and deletes
   only dispatched events strictly older than the cutoff plus cascaded
   receipts.
+- Role `jixia_audit_retention`: `NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS
+  NOLOGIN`, granted only schema usage, `SELECT`/`INSERT`/`DELETE` on
+  `core.audit_logs`, `SELECT` on `core.tenants`, and
+  `SELECT`/`INSERT`/`UPDATE` on `runtime.audit_archive_batches`. It has no
+  table-level or column-level `UPDATE` privilege on `core.audit_logs`. Four
+  `SECURITY DEFINER` functions owned by this role with `search_path =
+  pg_catalog` expose `runtime.audit_retention_tenants(p_cutoff)`,
+  `runtime.export_expired_audit_batch(...)`,
+  `runtime.register_audit_archive_batch(p_batch_id, ...)` and
+  `runtime.purge_archived_audit_chunk(...)`; `PUBLIC` and `jixia_app` have no
+  execute privilege. The purge function serializes same-tenant cleanup with
+  `pg_advisory_xact_lock`, re-checks the 365-day cutoff, deletes only the
+  exact archived range, enforces registered row-count conservation, marks the
+  batch purged and inserts the `audit.retention.purged` summary row in the
+  same transaction. `core.prevent_audit_log_mutation()` remains
+  `SECURITY INVOKER` and allows only those expired deletes.
 
-Runtime tables count as four tables after migration `0004`; the 17 core tables
+Runtime tables count as five tables after migration `0005`; the 17 core tables
 and `jixia_app` core grants remain byte-for-byte frozen. See
-[ADR 0011](../decisions/0011-outbox-dispatch-and-retention.md).
+[ADR 0011](../decisions/0011-outbox-dispatch-and-retention.md) and
+[ADR 0012](../decisions/0012-audit-retention-and-phase1-hardening.md).
 
 ## Retention and archival (D4)
 
@@ -140,10 +162,13 @@ and `jixia_app` core grants remain byte-for-byte frozen. See
 | Secrets and metadata | No plaintext password, token, API key or raw prompt in any `metadata` or payload |
 
 Wave 3 implements the outbox 30-day cleanup through
-`runtime.prune_dispatched_outbox`; the 365-day audit cleanup remains a Wave 4
-privileged maintenance procedure in P1-T14. See
-[ADR 0009](../decisions/0009-archival-retention-and-audit-redaction.md) and
-[ADR 0011](../decisions/0011-outbox-dispatch-and-retention.md).
+`runtime.prune_dispatched_outbox`. Wave 4 adds the privileged 365-day audit
+cleanup through migration `0005` and the `jixia-server maintenance
+audit-retention` CLI, which exports deterministic JSONL plus a SHA-256
+manifest before verifying the files and deleting archived chunks. See
+[ADR 0009](../decisions/0009-archival-retention-and-audit-redaction.md),
+[ADR 0011](../decisions/0011-outbox-dispatch-and-retention.md) and
+[ADR 0012](../decisions/0012-audit-retention-and-phase1-hardening.md).
 
 ## Verification scripts
 

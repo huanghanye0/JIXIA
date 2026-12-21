@@ -1,7 +1,7 @@
 # JIXIA Foundation Specification v1.0
 
 This document is the single entry point for JIXIA OS architecture. It connects
-the ten foundation modules, eleven evidence-driven ADRs, executable contracts,
+the ten foundation modules, twelve evidence-driven ADRs, executable contracts,
 guardrails and the Phase 1 delivery plan. Read
 [AGENTS.md](../AGENTS.md) first for mandatory engineering rules.
 
@@ -162,6 +162,7 @@ Schema and Zod.
 | [0009](decisions/0009-archival-retention-and-audit-redaction.md) | Archival, retention and redaction (D4) | `PoolTimedOut` audit evidence and SQLSTATE 42501 checks |
 | [0010](decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md) | Self-hosted bootstrap (D5) and pre-auth boundary | 1,000 concurrent probes; experiment E; four-operation whitelist |
 | [0011](decisions/0011-outbox-dispatch-and-retention.md) | Embedded outbox dispatch, consumer receipts, retry/dead-letter and 30-day retention | 1,000-case pure PBT; PostgreSQL 19 SKIP LOCKED and zero deadlock deltas; EXPLAIN index evidence |
+| [0012](decisions/0012-audit-retention-and-phase1-hardening.md) | Privileged 365-day audit hot retention, deterministic archives and Phase 1 hardening | PostgreSQL 19 trigger `42501`, FORCE RLS mutation gate, `EXPLAIN (ANALYZE, BUFFERS)` index evidence, zero deadlock delta and 1,000-case PBT |
 
 Full ADR index: [docs/decisions/README.md](decisions/README.md) and
 [template](decisions/0000-template.md).

@@ -49,7 +49,7 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
         sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'runtime'")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(runtime_tables, 4, "runtime table count");
+    assert_eq!(runtime_tables, 5, "runtime table count");
     let public_tables: i64 =
         sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
             .fetch_one(&pool)
@@ -68,7 +68,7 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
         sqlx::query_scalar("SELECT count(*) FROM jixia_meta._sqlx_migrations")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(applied_migrations, 4, "all migrations recorded once");
+    assert_eq!(applied_migrations, 5, "all migrations recorded once");
 
     let tables_without_force_rls: i64 = sqlx::query_scalar(
         "SELECT count(*) \
@@ -237,7 +237,7 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
     )
     .fetch_one(&pool)
     .await?;
-    assert_eq!(runtime_function_count, 4, "runtime function count");
+    assert_eq!(runtime_function_count, 8, "runtime function count");
 
     let runtime_function_names: String = sqlx::query_scalar(
         "SELECT string_agg(p.proname, ',' ORDER BY p.proname) \
@@ -249,8 +249,8 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
     .await?;
     assert_eq!(
         runtime_function_names,
-        "outbox_dispatch_tenants,outbox_next_due_at,outbox_retention_tenants,prune_dispatched_outbox",
-        "runtime outbox function set"
+        "audit_retention_tenants,export_expired_audit_batch,outbox_dispatch_tenants,outbox_next_due_at,outbox_retention_tenants,prune_dispatched_outbox,purge_archived_audit_chunk,register_audit_archive_batch",
+        "runtime outbox and audit retention function set"
     );
 
     let outbox_functions_hardened: i64 = sqlx::query_scalar(
@@ -267,6 +267,77 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
     assert_eq!(
         outbox_functions_hardened, 4,
         "runtime functions must be SECURITY DEFINER owned by jixia_outbox_worker with pg_catalog search_path"
+    );
+
+    let audit_retention_functions_hardened: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'runtime' \
+           AND p.prosecdef \
+           AND pg_get_userbyid(p.proowner) = 'jixia_audit_retention' \
+           AND 'search_path=pg_catalog' = ANY(p.proconfig)",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        audit_retention_functions_hardened, 4,
+        "runtime audit retention functions must be SECURITY DEFINER owned by jixia_audit_retention with pg_catalog search_path"
+    );
+
+    let malformed_audit_retention_functions: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'runtime' \
+           AND p.proname IN ( \
+             'audit_retention_tenants', \
+             'export_expired_audit_batch', \
+             'register_audit_archive_batch', \
+             'purge_archived_audit_chunk' \
+           ) \
+           AND (NOT p.prosecdef \
+                OR pg_get_userbyid(p.proowner) <> 'jixia_audit_retention' \
+                OR NOT ('search_path=pg_catalog' = ANY(coalesce(p.proconfig, ARRAY[]::text[]))))",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        malformed_audit_retention_functions, 0,
+        "every audit retention function must be hardened"
+    );
+
+    let register_signature: Option<String> = sqlx::query_scalar(
+        "SELECT pg_get_function_identity_arguments(p.oid) \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'runtime' AND p.proname = 'register_audit_archive_batch'",
+    )
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(
+        register_signature.as_deref(),
+        Some(
+            "p_batch_id core.jixia_uuidv7, p_tenant_id core.jixia_uuidv7, p_cutoff timestamp with time zone, p_row_count bigint, p_min_occurred_at timestamp with time zone, p_min_audit_id core.jixia_uuidv7, p_max_occurred_at timestamp with time zone, p_max_audit_id core.jixia_uuidv7, p_sha256_hex text, p_archive_uri text"
+        ),
+        "register_audit_archive_batch must accept ten parameters with batch id first"
+    );
+
+    let purge_def: String = sqlx::query_scalar(
+        "SELECT pg_get_functiondef(p.oid) \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'runtime' AND p.proname = 'purge_archived_audit_chunk'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        purge_def.contains("pg_advisory_xact_lock"),
+        "purge function must take the transaction tenant advisory lock"
+    );
+    assert!(
+        !purge_def.contains("FOR UPDATE SKIP LOCKED"),
+        "purge function must not require UPDATE privilege with FOR UPDATE"
     );
 
     let runtime_public_function_grants: i64 = sqlx::query_scalar(
@@ -392,6 +463,167 @@ async fn run_migration_test(migrator_url: &str, app_url: &str) -> TestResult {
         receipt_constraint_names,
         "outbox_consumer_receipts_consumer_name_check,outbox_consumer_receipts_event_fkey,outbox_consumer_receipts_pkey,outbox_consumer_receipts_tenant_fkey",
         "outbox_consumer_receipts constraints must match migration 0004"
+    );
+
+    let archive_policy_ok: i64 = sqlx::query_scalar(
+        "SELECT count(*) \
+         FROM pg_policies \
+         WHERE schemaname = 'runtime' \
+           AND tablename = 'audit_archive_batches' \
+           AND policyname = 'audit_archive_batches_tenant_isolation' \
+           AND position('app.current_tenant_id' IN coalesce(qual, '')) > 0 \
+           AND position('app.current_tenant_id' IN coalesce(with_check, '')) > 0",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(archive_policy_ok, 1, "audit archive batch tenant policy");
+
+    let archive_constraint_names: String = sqlx::query_scalar(
+        "SELECT string_agg(conname, ',' ORDER BY conname) \
+         FROM pg_constraint \
+         WHERE conrelid = 'runtime.audit_archive_batches'::regclass AND contype <> 'n'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        archive_constraint_names,
+        "audit_archive_batches_archive_uri_check,audit_archive_batches_cutoff_check,audit_archive_batches_lifecycle_check,audit_archive_batches_pkey,audit_archive_batches_purged_bound_check,audit_archive_batches_purged_rows_check,audit_archive_batches_range_check,audit_archive_batches_row_count_check,audit_archive_batches_sha256_hex_check,audit_archive_batches_status_check,audit_archive_batches_tenant_id_fkey",
+        "audit_archive_batches constraints must match migration 0005"
+    );
+
+    let archive_role_flags: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolcanlogin \
+         FROM pg_roles WHERE rolname = 'jixia_audit_retention'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        archive_role_flags,
+        (false, true, false, false, false),
+        "jixia_audit_retention role flags"
+    );
+
+    let archive_schema_usage: (bool, bool) = sqlx::query_as(
+        "SELECT has_schema_privilege('jixia_audit_retention', 'core', 'USAGE'), \
+                has_schema_privilege('jixia_audit_retention', 'runtime', 'USAGE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(archive_schema_usage, (true, true));
+
+    let archive_audit_privileges: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('jixia_audit_retention', 'core.audit_logs', 'SELECT'), \
+                has_table_privilege('jixia_audit_retention', 'core.audit_logs', 'INSERT'), \
+                has_table_privilege('jixia_audit_retention', 'core.audit_logs', 'DELETE'), \
+                has_table_privilege('jixia_audit_retention', 'core.audit_logs', 'UPDATE') \
+                  OR has_any_column_privilege('jixia_audit_retention', 'core.audit_logs', 'UPDATE'), \
+                has_table_privilege('jixia_audit_retention', 'core.audit_logs', 'TRUNCATE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        archive_audit_privileges,
+        (true, true, true, false, false),
+        "jixia_audit_retention audit_logs privileges must exclude any UPDATE privilege"
+    );
+
+    let archive_tenant_privileges: (bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('jixia_audit_retention', 'core.tenants', 'SELECT'), \
+                has_table_privilege('jixia_audit_retention', 'core.tenants', 'UPDATE'), \
+                has_table_privilege('jixia_audit_retention', 'core.tenants', 'DELETE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(archive_tenant_privileges, (true, false, false));
+
+    let archive_batch_privileges: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('jixia_audit_retention', 'runtime.audit_archive_batches', 'SELECT'), \
+                has_table_privilege('jixia_audit_retention', 'runtime.audit_archive_batches', 'INSERT'), \
+                has_table_privilege('jixia_audit_retention', 'runtime.audit_archive_batches', 'UPDATE'), \
+                has_table_privilege('jixia_audit_retention', 'runtime.audit_archive_batches', 'DELETE'), \
+                has_table_privilege('jixia_audit_retention', 'runtime.audit_archive_batches', 'TRUNCATE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        archive_batch_privileges,
+        (true, true, true, false, false),
+        "jixia_audit_retention audit_archive_batches privileges"
+    );
+
+    let archive_other_privileges: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint \
+         FROM information_schema.tables t \
+         WHERE ((t.table_schema = 'core' AND t.table_name NOT IN ('audit_logs', 'tenants')) \
+                OR (t.table_schema = 'runtime' AND t.table_name <> 'audit_archive_batches')) \
+           AND ( \
+             has_table_privilege('jixia_audit_retention', format('%I.%I', t.table_schema, t.table_name), 'SELECT') \
+             OR has_table_privilege('jixia_audit_retention', format('%I.%I', t.table_schema, t.table_name), 'INSERT') \
+             OR has_table_privilege('jixia_audit_retention', format('%I.%I', t.table_schema, t.table_name), 'UPDATE') \
+             OR has_table_privilege('jixia_audit_retention', format('%I.%I', t.table_schema, t.table_name), 'DELETE') \
+             OR has_table_privilege('jixia_audit_retention', format('%I.%I', t.table_schema, t.table_name), 'TRUNCATE') \
+             OR has_table_privilege('jixia_audit_retention', format('%I.%I', t.table_schema, t.table_name), 'REFERENCES') \
+             OR has_table_privilege('jixia_audit_retention', format('%I.%I', t.table_schema, t.table_name), 'TRIGGER') \
+           )",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        archive_other_privileges, 0,
+        "jixia_audit_retention may only access its explicit 0005 objects"
+    );
+
+    let archive_app_table_privileges: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint \
+         FROM pg_class c \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) AS priv \
+         WHERE n.nspname = 'runtime' AND c.relname = 'audit_archive_batches' \
+           AND has_table_privilege('jixia_app', c.oid, priv)",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        archive_app_table_privileges, 0,
+        "jixia_app must have zero privileges on runtime.audit_archive_batches"
+    );
+
+    let archive_app_function_privileges: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'runtime' \
+           AND p.proname IN ( \
+             'audit_retention_tenants', \
+             'export_expired_audit_batch', \
+             'register_audit_archive_batch', \
+             'purge_archived_audit_chunk' \
+           ) \
+           AND has_function_privilege('jixia_app', p.oid, 'EXECUTE')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        archive_app_function_privileges, 0,
+        "jixia_app must have zero EXECUTE privileges on audit retention functions"
+    );
+
+    let audit_trigger_function: (bool, bool, bool) = sqlx::query_as(
+        "SELECT p.prosecdef, \
+                'search_path=pg_catalog' = ANY(coalesce(p.proconfig, ARRAY[]::text[])), \
+                pg_get_functiondef(p.oid) LIKE '%jixia.audit_retention_purge%' \
+                   AND pg_get_functiondef(p.oid) LIKE '%365 days%' \
+                   AND pg_get_functiondef(p.oid) LIKE '%current_user%' \
+         FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'core' AND p.proname = 'prevent_audit_log_mutation'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        audit_trigger_function,
+        (false, true, true),
+        "audit append-only trigger function must remain SECURITY INVOKER with hardened 365-day purge gate"
     );
 
     let worker_role_flags: (bool, bool, bool, bool, bool) = sqlx::query_as(

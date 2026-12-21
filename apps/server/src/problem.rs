@@ -152,7 +152,8 @@ impl From<KernelError> for HttpError {
             | KernelError::ReadinessTimeout
             | KernelError::TenantBindingMismatch { .. }
             | KernelError::MissingEnvironment(_)
-            | KernelError::InvalidConfiguration(_) => Self::internal_error(),
+            | KernelError::InvalidConfiguration(_)
+            | KernelError::AuditArchive(_) => Self::internal_error(),
         }
     }
 }

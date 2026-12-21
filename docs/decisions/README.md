@@ -19,6 +19,7 @@ numbers are invented.
 | [0009](0009-archival-retention-and-audit-redaction.md) | Archival, Retention and Audit Redaction | Accepted |
 | [0010](0010-self-hosted-bootstrap-and-pre-auth-boundary.md) | Self-Hosted Bootstrap and Pre-Auth Boundary | Accepted |
 | [0011](0011-outbox-dispatch-and-retention.md) | Transactional Outbox Dispatch and Retention | Accepted |
+| [0012](0012-audit-retention-and-phase1-hardening.md) | Privileged Audit Retention and Phase 1 Hardening | Accepted |
 
 ## Decision summary
 
@@ -43,6 +44,9 @@ numbers are invented.
 - ADR 0011 freezes embedded outbox dispatch, consumer receipt idempotency,
   retry and dead-letter policy, hop-limit derivation semantics and 30-day
   dispatched retention.
+- ADR 0012 freezes privileged 365-day audit hot retention, deterministic
+  archive export and verification, the zero-update advisory-lock purge
+  boundary, and the Wave 3 dispatcher and test-slug hardening fixes.
 
 The specification entry point is
 [../foundation-spec-v1.md](../foundation-spec-v1.md).

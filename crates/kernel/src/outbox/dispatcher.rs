@@ -35,6 +35,106 @@ struct BatchCounts {
     dead_lettered: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchRoundSignal {
+    FullSuccess,
+    PartialProgress,
+    ZeroProgressFailure,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DispatcherBackoffState {
+    dispatch_error_streak: u32,
+    clock_error_streak: u32,
+    retention_error_streak: u32,
+}
+
+impl DispatcherBackoffState {
+    pub const fn new() -> Self {
+        Self {
+            dispatch_error_streak: 0,
+            clock_error_streak: 0,
+            retention_error_streak: 0,
+        }
+    }
+
+    pub const fn dispatch_error_streak(&self) -> u32 {
+        self.dispatch_error_streak
+    }
+
+    pub const fn clock_error_streak(&self) -> u32 {
+        self.clock_error_streak
+    }
+
+    pub const fn retention_error_streak(&self) -> u32 {
+        self.retention_error_streak
+    }
+
+    pub fn on_dispatch_outcome(
+        &mut self,
+        signal: DispatchRoundSignal,
+        policy: &BackoffPolicy,
+        idle_wait: Duration,
+    ) -> Option<Duration> {
+        match signal {
+            DispatchRoundSignal::FullSuccess => {
+                self.dispatch_error_streak = 0;
+                None
+            }
+            DispatchRoundSignal::PartialProgress => Some(error_backoff(policy, 1).min(idle_wait)),
+            DispatchRoundSignal::ZeroProgressFailure => {
+                self.dispatch_error_streak = self.dispatch_error_streak.saturating_add(1);
+                Some(error_backoff(policy, self.dispatch_error_streak))
+            }
+        }
+    }
+
+    pub fn on_clock_outcome(&mut self, success: bool, policy: &BackoffPolicy) -> Option<Duration> {
+        if success {
+            self.clock_error_streak = 0;
+            None
+        } else {
+            self.clock_error_streak = self.clock_error_streak.saturating_add(1);
+            Some(error_backoff(policy, self.clock_error_streak))
+        }
+    }
+
+    pub fn on_retention_outcome(
+        &mut self,
+        success: bool,
+        policy: &BackoffPolicy,
+    ) -> Option<Duration> {
+        if success {
+            self.retention_error_streak = 0;
+            None
+        } else {
+            self.retention_error_streak = self.retention_error_streak.saturating_add(1);
+            Some(error_backoff(policy, self.retention_error_streak))
+        }
+    }
+}
+
+struct DispatchRoundOutcome {
+    report: DispatchReport,
+    first_error: Option<KernelError>,
+    failed_tenants: u32,
+}
+
+impl DispatchRoundOutcome {
+    fn signal(&self) -> DispatchRoundSignal {
+        if self.first_error.is_none() {
+            DispatchRoundSignal::FullSuccess
+        } else if self.report.delivered > 0
+            || self.report.retried > 0
+            || self.report.dead_lettered > 0
+        {
+            DispatchRoundSignal::PartialProgress
+        } else {
+            DispatchRoundSignal::ZeroProgressFailure
+        }
+    }
+}
+
 pub struct OutboxDispatcher {
     pools: Arc<DbPools>,
     transport: Arc<dyn EventTransport>,
@@ -99,16 +199,30 @@ impl OutboxDispatcher {
     }
 
     pub async fn run_once(&self) -> Result<DispatchReport, KernelError> {
-        self.run_once_inner(None).await
+        let outcome = self.run_once_inner(None).await;
+        if let Some(error) = outcome.first_error {
+            return Err(error);
+        }
+        Ok(outcome.report)
     }
 
     async fn run_once_inner(
         &self,
         mut shutdown: Option<&mut ShutdownSignal>,
-    ) -> Result<DispatchReport, KernelError> {
-        let tenants = repository::dispatch_tenant_ids(&self.pools).await?;
+    ) -> DispatchRoundOutcome {
+        let tenants = match repository::dispatch_tenant_ids(&self.pools).await {
+            Ok(tenants) => tenants,
+            Err(error) => {
+                return DispatchRoundOutcome {
+                    report: DispatchReport::default(),
+                    first_error: Some(error),
+                    failed_tenants: 0,
+                };
+            }
+        };
         let mut report = DispatchReport::default();
         let mut first_error: Option<KernelError> = None;
+        let mut failed_tenants: u32 = 0;
         for tenant_id in tenants {
             if shutdown
                 .as_deref_mut()
@@ -130,14 +244,19 @@ impl OutboxDispatcher {
                         error = %error,
                         "outbox_dispatch_tenant_failed"
                     );
+                    failed_tenants = failed_tenants.saturating_add(1);
                     if first_error.is_none() {
                         first_error = Some(error);
                     }
                 }
             }
         }
-        if let Some(error) = first_error {
-            return Err(error);
+        if first_error.is_some() {
+            return DispatchRoundOutcome {
+                report,
+                first_error,
+                failed_tenants,
+            };
         }
         tracing::info!(
             tenants_scanned = report.tenants_scanned,
@@ -146,7 +265,11 @@ impl OutboxDispatcher {
             dead_lettered = report.dead_lettered,
             "outbox_dispatch_round_completed"
         );
-        Ok(report)
+        DispatchRoundOutcome {
+            report,
+            first_error: None,
+            failed_tenants,
+        }
     }
 
     pub async fn run_retention_once(&self) -> Result<RetentionReport, KernelError> {
@@ -166,42 +289,57 @@ impl OutboxDispatcher {
                     return Err(error);
                 }
             };
-        let mut error_streak: u32 = 0;
+        let mut backoff_state = DispatcherBackoffState::new();
         loop {
             if shutdown.is_complete() {
                 break;
             }
-            let report = match self.run_once_inner(Some(&mut shutdown)).await {
-                Ok(report) => report,
-                Err(error) => {
-                    if !is_transient_dispatch_error(&error) {
-                        tracing::error!(error = %error, "outbox_dispatcher_fatal_error");
-                        return Err(error);
-                    }
-                    tracing::error!(error = %error, "outbox_dispatch_transient_error");
-                    error_streak = error_streak.saturating_add(1);
-                    let delay = error_backoff(&self.policy, error_streak);
+            let outcome = self.run_once_inner(Some(&mut shutdown)).await;
+            let signal = outcome.signal();
+            if let Some(error) = outcome.first_error {
+                if !is_transient_dispatch_error(&error) {
+                    tracing::error!(error = %error, "outbox_dispatcher_fatal_error");
+                    return Err(error);
+                }
+                tracing::error!(
+                    error = %error,
+                    failed_tenants = outcome.failed_tenants,
+                    partial_progress = matches!(signal, DispatchRoundSignal::PartialProgress),
+                    "outbox_dispatch_transient_error"
+                );
+                if let Some(delay) =
+                    backoff_state.on_dispatch_outcome(signal, &self.policy, self.idle_wait)
+                {
                     if wait_for_shutdown(&mut shutdown, delay).await {
                         break;
                     }
-                    continue;
                 }
-            };
-            error_streak = 0;
+                continue;
+            }
+            let report = outcome.report;
+            let _ = backoff_state.on_dispatch_outcome(
+                DispatchRoundSignal::FullSuccess,
+                &self.policy,
+                self.idle_wait,
+            );
             if shutdown.is_complete() {
                 break;
             }
-            let round_busy = report.delivered > 0 || report.retried > 0 || report.dead_lettered > 0;
             let (now_ms, due_ms) = match db_clock_and_next_due(&self.pools).await {
-                Ok(values) => values,
+                Ok(values) => {
+                    let _ = backoff_state.on_clock_outcome(true, &self.policy);
+                    values
+                }
                 Err(error) => {
                     if !is_transient_dispatch_error(&error) {
                         tracing::error!(error = %error, "outbox_dispatcher_fatal_error");
                         return Err(error);
                     }
                     tracing::error!(error = %error, "outbox_dispatch_transient_error");
-                    error_streak = error_streak.saturating_add(1);
-                    let delay = error_backoff(&self.policy, error_streak);
+                    let delay = match backoff_state.on_clock_outcome(false, &self.policy) {
+                        Some(delay) => delay,
+                        None => error_backoff(&self.policy, 1),
+                    };
                     if wait_for_shutdown(&mut shutdown, delay).await {
                         break;
                     }
@@ -220,19 +358,27 @@ impl OutboxDispatcher {
                         {
                             Ok(deadline) => {
                                 retention_deadline_ms = deadline;
-                                error_streak = 0;
+                                let _ = backoff_state.on_retention_outcome(true, &self.policy);
                             }
                             Err(error) => {
                                 if !is_transient_dispatch_error(&error) {
-                                    tracing::error!(error = %error, "outbox_dispatcher_fatal_error");
+                                    tracing::error!(
+                                        error = %error,
+                                        "outbox_dispatcher_fatal_error"
+                                    );
                                     return Err(error);
                                 }
-                                tracing::error!(error = %error, "outbox_retention_transient_error");
-                                error_streak = error_streak.saturating_add(1);
-                                let delay = error_backoff(&self.policy, error_streak);
-                                if wait_for_shutdown(&mut shutdown, delay).await {
-                                    break;
-                                }
+                                tracing::error!(
+                                    error = %error,
+                                    "outbox_retention_transient_error"
+                                );
+                                let delay =
+                                    match backoff_state.on_retention_outcome(false, &self.policy) {
+                                        Some(delay) => delay,
+                                        None => error_backoff(&self.policy, 1),
+                                    };
+                                retention_deadline_ms =
+                                    now_ms.saturating_add(duration_millis_i64(delay));
                             }
                         }
                     }
@@ -242,15 +388,16 @@ impl OutboxDispatcher {
                             return Err(error);
                         }
                         tracing::error!(error = %error, "outbox_retention_transient_error");
-                        error_streak = error_streak.saturating_add(1);
-                        let delay = error_backoff(&self.policy, error_streak);
-                        if wait_for_shutdown(&mut shutdown, delay).await {
-                            break;
-                        }
+                        let delay = match backoff_state.on_retention_outcome(false, &self.policy) {
+                            Some(delay) => delay,
+                            None => error_backoff(&self.policy, 1),
+                        };
+                        retention_deadline_ms = now_ms.saturating_add(duration_millis_i64(delay));
                     }
                 }
                 continue;
             }
+            let round_busy = report.delivered > 0 || report.retried > 0 || report.dead_lettered > 0;
             if round_busy {
                 continue;
             }
@@ -568,6 +715,10 @@ fn error_backoff(policy: &BackoffPolicy, streak: u32) -> Duration {
     Duration::from_millis(policy.delay_ms_for_attempt(attempts))
 }
 
+fn duration_millis_i64(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
 async fn db_clock_and_next_due(pools: &DbPools) -> Result<(i64, Option<i64>), KernelError> {
     let row: (i64, Option<i64>) = sqlx::query_as(
         "SELECT (extract(epoch FROM now()) * 1000)::bigint, \
@@ -604,4 +755,177 @@ async fn wait_for_shutdown(shutdown: &mut ShutdownSignal, duration: Duration) ->
         Poll::Pending
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DispatchRoundSignal, DispatcherBackoffState};
+    use jixia_domain_events::BackoffPolicy;
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    const PBT_SEED: u64 = 0x004a_4958_4941;
+    const PBT_CASES: u32 = 1000;
+
+    fn announce() {
+        static ANNOUNCED: Mutex<bool> = Mutex::new(false);
+        let mut announced = match ANNOUNCED.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !*announced {
+            *announced = true;
+            println!(
+                "PBT property=pbt_wave4_dispatcher_three_path_independent_backoff seed=0x004a_4958_4941 ({PBT_SEED}) cases={PBT_CASES} iterations={PBT_CASES}"
+            );
+        }
+    }
+
+    fn expected_backoff(policy: &BackoffPolicy, streak: u32) -> Duration {
+        Duration::from_millis(policy.delay_ms_for_attempt(streak.max(1)))
+    }
+
+    #[test]
+    fn wave4_dispatcher_backoff_paths_are_independent() {
+        let policy = match BackoffPolicy::new(5, 100, 1_000) {
+            Ok(value) => value,
+            Err(error) => panic!("valid policy rejected: {error}"),
+        };
+        let idle = Duration::from_millis(50);
+        let mut state = DispatcherBackoffState::new();
+        assert_eq!(
+            state.on_dispatch_outcome(DispatchRoundSignal::ZeroProgressFailure, &policy, idle),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(state.dispatch_error_streak(), 1);
+        assert_eq!(
+            state.on_dispatch_outcome(DispatchRoundSignal::PartialProgress, &policy, idle),
+            Some(idle)
+        );
+        assert_eq!(state.dispatch_error_streak(), 1);
+        assert_eq!(
+            state.on_dispatch_outcome(DispatchRoundSignal::FullSuccess, &policy, idle),
+            None
+        );
+        assert_eq!(state.dispatch_error_streak(), 0);
+
+        assert_eq!(
+            state.on_clock_outcome(false, &policy),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(
+            state.on_clock_outcome(false, &policy),
+            Some(Duration::from_millis(200))
+        );
+        assert_eq!(
+            state.on_dispatch_outcome(DispatchRoundSignal::FullSuccess, &policy, idle),
+            None
+        );
+        assert_eq!(state.clock_error_streak(), 2);
+        assert_eq!(state.on_clock_outcome(true, &policy), None);
+        assert_eq!(state.clock_error_streak(), 0);
+
+        assert_eq!(
+            state.on_retention_outcome(false, &policy),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(
+            state.on_retention_outcome(false, &policy),
+            Some(Duration::from_millis(200))
+        );
+        assert_eq!(
+            state.on_dispatch_outcome(DispatchRoundSignal::FullSuccess, &policy, idle),
+            None
+        );
+        assert_eq!(state.retention_error_streak(), 2);
+        assert_eq!(state.on_retention_outcome(true, &policy), None);
+        assert_eq!(state.retention_error_streak(), 0);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: PBT_CASES,
+            rng_seed: RngSeed::Fixed(PBT_SEED),
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+        #[test]
+        fn pbt_wave4_dispatcher_three_path_independent_backoff(
+            events in prop::collection::vec(0u8..7, 1..24),
+            idle_ms in 50u64..=60_000,
+            base_ms in 100u64..=60_000,
+            max_raw_ms in 1_000u64..=86_400_000,
+            max_attempts in 1u32..=20,
+        ) {
+            announce();
+            let max_ms = max_raw_ms.max(base_ms);
+            let policy = match BackoffPolicy::new(max_attempts, base_ms, max_ms) {
+                Ok(value) => value,
+                Err(error) => return Err(TestCaseError::fail(format!("invalid policy: {error}"))),
+            };
+            let idle = Duration::from_millis(idle_ms);
+            let mut state = DispatcherBackoffState::new();
+            for event in events {
+                let previous_dispatch = state.dispatch_error_streak();
+                let previous_clock = state.clock_error_streak();
+                let previous_retention = state.retention_error_streak();
+                match event {
+                    0 => {
+                        let delay = state.on_dispatch_outcome(DispatchRoundSignal::FullSuccess, &policy, idle);
+                        prop_assert!(delay.is_none());
+                        prop_assert_eq!(state.dispatch_error_streak(), 0);
+                        prop_assert_eq!(state.clock_error_streak(), previous_clock);
+                        prop_assert_eq!(state.retention_error_streak(), previous_retention);
+                    }
+                    1 => {
+                        let delay = state.on_dispatch_outcome(DispatchRoundSignal::PartialProgress, &policy, idle);
+                        prop_assert_eq!(delay, Some(expected_backoff(&policy, 1).min(idle)));
+                        prop_assert_eq!(state.dispatch_error_streak(), previous_dispatch);
+                        prop_assert_eq!(state.clock_error_streak(), previous_clock);
+                        prop_assert_eq!(state.retention_error_streak(), previous_retention);
+                    }
+                    2 => {
+                        let delay = state.on_dispatch_outcome(DispatchRoundSignal::ZeroProgressFailure, &policy, idle);
+                        let next_streak = previous_dispatch.saturating_add(1);
+                        prop_assert_eq!(state.dispatch_error_streak(), next_streak);
+                        prop_assert_eq!(delay, Some(expected_backoff(&policy, next_streak)));
+                        prop_assert_eq!(state.clock_error_streak(), previous_clock);
+                        prop_assert_eq!(state.retention_error_streak(), previous_retention);
+                    }
+                    3 => {
+                        let delay = state.on_clock_outcome(true, &policy);
+                        prop_assert!(delay.is_none());
+                        prop_assert_eq!(state.dispatch_error_streak(), previous_dispatch);
+                        prop_assert_eq!(state.clock_error_streak(), 0);
+                        prop_assert_eq!(state.retention_error_streak(), previous_retention);
+                    }
+                    4 => {
+                        let delay = state.on_clock_outcome(false, &policy);
+                        let next_streak = previous_clock.saturating_add(1);
+                        prop_assert_eq!(state.clock_error_streak(), next_streak);
+                        prop_assert_eq!(delay, Some(expected_backoff(&policy, next_streak)));
+                        prop_assert_eq!(state.dispatch_error_streak(), previous_dispatch);
+                        prop_assert_eq!(state.retention_error_streak(), previous_retention);
+                    }
+                    5 => {
+                        let delay = state.on_retention_outcome(true, &policy);
+                        prop_assert!(delay.is_none());
+                        prop_assert_eq!(state.dispatch_error_streak(), previous_dispatch);
+                        prop_assert_eq!(state.clock_error_streak(), previous_clock);
+                        prop_assert_eq!(state.retention_error_streak(), 0);
+                    }
+                    _ => {
+                        let delay = state.on_retention_outcome(false, &policy);
+                        let next_streak = previous_retention.saturating_add(1);
+                        prop_assert_eq!(state.retention_error_streak(), next_streak);
+                        prop_assert_eq!(delay, Some(expected_backoff(&policy, next_streak)));
+                        prop_assert_eq!(state.dispatch_error_streak(), previous_dispatch);
+                        prop_assert_eq!(state.clock_error_streak(), previous_clock);
+                    }
+                }
+            }
+        }
+    }
 }
