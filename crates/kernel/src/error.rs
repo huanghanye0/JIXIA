@@ -41,6 +41,8 @@ pub enum KernelError {
     ApprovalRequired {
         approval_request_id: ApprovalRequestId,
     },
+    #[error("audit archive error: {0}")]
+    AuditArchive(String),
 }
 
 impl KernelError {

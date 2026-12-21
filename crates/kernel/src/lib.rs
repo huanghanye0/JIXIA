@@ -4,6 +4,7 @@
 //! `PgTenantTx` typestate.
 
 pub mod audit;
+pub mod audit_retention;
 pub mod audit_service;
 pub mod auth;
 pub mod authz_service;

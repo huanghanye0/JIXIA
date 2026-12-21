@@ -25,6 +25,61 @@ pub fn unique(prefix: &str) -> String {
     )
 }
 
+const SLUG_MAX_LEN: usize = 64;
+
+fn slugify_prefix(prefix: &str, max_len: usize) -> String {
+    if max_len == 0 {
+        return String::new();
+    }
+    let mut output = String::with_capacity(max_len);
+    let mut pending_dash = false;
+    for character in prefix.chars() {
+        if output.len() >= max_len {
+            break;
+        }
+        if character.is_ascii_alphanumeric() {
+            if pending_dash && !output.is_empty() && output.len() < max_len {
+                output.push('-');
+            }
+            pending_dash = false;
+            if output.len() >= max_len {
+                break;
+            }
+            output.push(character.to_ascii_lowercase());
+        } else {
+            pending_dash = true;
+        }
+    }
+    while output.ends_with('-') {
+        output.pop();
+    }
+    output
+}
+
+pub fn unique_slug_with(prefix: &str, pid: u32, counter: u64, nanos_low: u32) -> String {
+    let suffix = format!("-{pid:x}-{:08x}-{counter:x}", nanos_low % 1_000_000_000);
+    let max_prefix = SLUG_MAX_LEN.saturating_sub(suffix.len());
+    let mut slug_prefix = slugify_prefix(prefix, max_prefix);
+    if slug_prefix.is_empty() {
+        if SLUG_MAX_LEN > suffix.len() {
+            slug_prefix.push('t');
+        } else {
+            return "t".to_owned();
+        }
+    }
+    format!("{slug_prefix}{suffix}")
+}
+
+pub fn unique_slug(prefix: &str) -> String {
+    let counter = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let nanos_low = (nanos % 1_000_000_000) as u32;
+    unique_slug_with(prefix, std::process::id(), counter, nanos_low)
+}
+
 pub fn email(prefix: &str) -> String {
     format!("{prefix}-{}@example.com", unique("account"))
 }
@@ -292,5 +347,50 @@ impl RunningServer {
             .map(|collected| collected.join("\n"))
             .unwrap_or_default();
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{unique_slug, unique_slug_with};
+
+    fn assert_valid_slug(slug: &str) {
+        assert!(!slug.is_empty(), "slug must not be empty");
+        assert!(
+            slug.len() <= 64,
+            "slug must be at most 64 characters: {slug}"
+        );
+        for segment in slug.split('-') {
+            assert!(
+                !segment.is_empty(),
+                "slug must not contain empty segments: {slug}"
+            );
+            assert!(
+                segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()),
+                "slug segment must be lowercase alphanumeric: {slug}"
+            );
+        }
+    }
+
+    #[test]
+    fn unique_slug_handles_seven_digit_pid_counter_and_long_prefix() {
+        let prefix = "a".repeat(80);
+        let slug = unique_slug_with(&prefix, 4_194_304, 99_999, 0x1234_5678);
+        assert_valid_slug(&slug);
+        assert_eq!(slug.len(), 64);
+        assert!(slug.starts_with("aaaaaaaaaa"));
+        assert_eq!(slug.matches('-').count(), 3);
+        assert!(slug.ends_with("-400000-12345678-1869f"));
+
+        let nested = unique_slug(&unique_slug(&prefix));
+        assert_valid_slug(&nested);
+        let empty = unique_slug_with("!!!", 4_194_304, 99_999, 0);
+        assert_valid_slug(&empty);
+        assert!(empty.starts_with("t-400000-00000000-1869f"));
+        let uppercase = unique_slug_with("Mixed CASE__prefix", 16, 0, 1);
+        assert_valid_slug(&uppercase);
+        assert!(uppercase.starts_with("mixed-case-prefix-"));
     }
 }

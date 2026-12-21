@@ -1,3 +1,5 @@
+pub mod support;
+
 use jixia_contracts::{
     AuthSessionResponse, DelegationGrant, ErrorCode, Organization, Problem, Resource, Space,
     SystemTenantCreateResponse,
@@ -250,7 +252,7 @@ struct TenantSession {
 }
 
 async fn create_tenant_session(addr: SocketAddr, tag: &str) -> TestResult<TenantSession> {
-    let slug = unique(&format!("w3-contract-{tag}"));
+    let slug = support::unique_slug(&format!("w3-contract-{tag}"));
     let admin_email = email(&format!("w3-contract-{tag}-admin"));
     let body = json!({
         "slug": slug,
@@ -335,7 +337,7 @@ async fn run_contract_checks(addr: SocketAddr) -> TestResult<()> {
         "readyz must report PostgreSQL 19 or newer, found {server_version_num}"
     );
 
-    let tag = unique("tenant");
+    let tag = support::unique_slug("tenant");
     let tenant = create_tenant_session(addr, &tag).await?;
     let admin_token = tenant.token.clone();
     let admin_id = tenant.admin_id.clone();

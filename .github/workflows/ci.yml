@@ -178,7 +178,7 @@ jobs:
         run: |
           python scripts/verify_contracts.py
           python scripts/test_verify_contracts.py
-          sha256sum contracts/database/v1/core-schema.sql migrations/0001_core_schema.sql migrations/0002_wave0_runtime_support.sql migrations/0003_wave2_approval_requests.sql migrations/0004_wave3_outbox_dispatch.sql
+          sha256sum contracts/database/v1/core-schema.sql migrations/0001_core_schema.sql migrations/0002_wave0_runtime_support.sql migrations/0003_wave2_approval_requests.sql migrations/0004_wave3_outbox_dispatch.sql migrations/0005_wave4_audit_retention.sql
       - name: Run PostgreSQL 19 runtime integration tests
         env:
           JIXIA_APP_PASSWORD: wave0_app_password

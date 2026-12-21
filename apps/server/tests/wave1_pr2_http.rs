@@ -361,7 +361,7 @@ async fn create_tenant_session(
     addr: SocketAddr,
     tag: &str,
 ) -> TestResult<(TenantSession, SystemTenantCreateResponse)> {
-    let slug = unique(&format!("pr2-{tag}"));
+    let slug = support::unique_slug(&format!("pr2-{tag}"));
     let admin_email = email(&format!("pr2-{tag}-admin"));
     let auth = system_auth();
     let body = json!({
@@ -451,7 +451,7 @@ async fn create_org(addr: SocketAddr, token: &str, tag: &str) -> TestResult<Orga
         Some(token),
         Some(&ascii_key("pr2-org")),
         Some(&json!({
-            "slug": unique(&format!("pr2-org-{tag}")),
+            "slug": support::unique_slug(&format!("pr2-org-{tag}")),
             "name": format!("PR2 Org {tag}"),
         })),
     )
@@ -475,7 +475,7 @@ async fn create_space(
         Some(&ascii_key("pr2-space")),
         Some(&json!({
             "organization_id": organization_id.to_external(),
-            "slug": unique(&format!("pr2-space-{tag}")),
+            "slug": support::unique_slug(&format!("pr2-space-{tag}")),
             "name": format!("PR2 Space {tag}"),
             "visibility": visibility,
         })),
@@ -2424,11 +2424,12 @@ async fn wave1_pr2_http_security_negatives_and_deleted_space() {
 }
 
 async fn run_pr2_security(addr: SocketAddr) -> TestResult<()> {
-    let tag = unique("security");
+    let tag = support::unique_slug("security");
     let (tenant_a, _) = create_tenant_session(addr, &tag).await?;
     let tenant_a_external = tenant_a.tenant_id.to_external();
     let admin_a = tenant_a.token.clone();
-    let (tenant_b, _) = create_tenant_session(addr, &format!("other-{tag}")).await?;
+    let other_tag = support::unique_slug(&format!("other-{tag}"));
+    let (tenant_b, _) = create_tenant_session(addr, &other_tag).await?;
     let tenant_b_external = tenant_b.tenant_id.to_external();
     let admin_b = tenant_b.token.clone();
     let org_a = create_org(addr, &admin_a, "sec-a").await?;
