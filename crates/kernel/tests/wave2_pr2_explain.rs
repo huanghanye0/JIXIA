@@ -465,7 +465,7 @@ fn wave2_pr2_explain_tenant_prefix_indexes_and_batch_prefetch() {
                 "space_policies_tenant_space_capability_idx",
             ),
         ];
-        let max_execution_ms = 15.0_f64;
+        let max_execution_ms = 50.0_f64;
         let sample_runs = 3usize;
         let case_count = cases.len();
         let mut highest_median_ms = 0.0_f64;
