@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MIGRATION_0002 = Path("migrations/0002_wave0_runtime_support.sql")
 MIGRATION_0003 = Path("migrations/0003_wave2_approval_requests.sql")
 MIGRATION_0004 = Path("migrations/0004_wave3_outbox_dispatch.sql")
+MIGRATION_0005 = Path("migrations/0005_wave4_audit_retention.sql")
 LIVE_DIFFERENTIAL = Path("packages/api-client/scripts/live_differential.ts")
 OPENAPI_CONTRACT = Path("contracts/openapi/v1/core-api.yaml")
 SKIP_NAMES = {
@@ -262,6 +263,223 @@ CASES_0004: list[tuple[str, Callable[[str], str]]] = [
         "wave3_remove_prune_owner",
         remove_line(
             "ALTER FUNCTION runtime.prune_dispatched_outbox(core.jixia_uuidv7, TIMESTAMPTZ) OWNER TO jixia_outbox_worker;"
+        ),
+    ),
+]
+
+
+CASES_0005: list[tuple[str, Callable[[str], str]]] = [
+    (
+        "wave4_remove_archive_force_rls",
+        remove_line("ALTER TABLE runtime.audit_archive_batches FORCE ROW LEVEL SECURITY;"),
+    ),
+    (
+        "wave4_remove_archive_enable_rls",
+        remove_line("ALTER TABLE runtime.audit_archive_batches ENABLE ROW LEVEL SECURITY;"),
+    ),
+    (
+        "wave4_role_login",
+        replace_once(
+            "CREATE ROLE jixia_audit_retention NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS NOLOGIN;",
+            "CREATE ROLE jixia_audit_retention NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS LOGIN;",
+        ),
+    ),
+    (
+        "wave4_role_superuser",
+        replace_once(
+            "CREATE ROLE jixia_audit_retention NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS NOLOGIN;",
+            "CREATE ROLE jixia_audit_retention SUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS NOLOGIN;",
+        ),
+    ),
+    (
+        "wave4_remove_table_public_revoke",
+        remove_line("REVOKE ALL ON runtime.audit_archive_batches FROM PUBLIC;"),
+    ),
+    (
+        "wave4_append_public_table_select",
+        append_sql("GRANT SELECT ON runtime.audit_archive_batches TO PUBLIC;"),
+    ),
+    (
+        "wave4_append_app_table_select",
+        append_sql("GRANT SELECT ON runtime.audit_archive_batches TO jixia_app;"),
+    ),
+    (
+        "wave4_append_app_function_execute",
+        append_sql(
+            "GRANT EXECUTE ON FUNCTION runtime.audit_retention_tenants(TIMESTAMPTZ) TO jixia_app;"
+        ),
+    ),
+    (
+        "wave4_append_audit_update_grant",
+        append_sql("GRANT UPDATE ON core.audit_logs TO jixia_audit_retention;"),
+    ),
+    (
+        "wave4_append_audit_column_update_grant",
+        append_sql("GRANT UPDATE (id) ON core.audit_logs TO jixia_audit_retention;"),
+    ),
+    (
+        "wave4_append_public_function_execute",
+        append_sql(
+            "GRANT EXECUTE ON FUNCTION runtime.purge_archived_audit_chunk(core.jixia_uuidv7, core.jixia_uuidv7, INTEGER, UUID) TO PUBLIC;"
+        ),
+    ),
+    (
+        "wave4_remove_function_public_revoke",
+        remove_line("REVOKE ALL ON FUNCTION runtime.audit_retention_tenants(TIMESTAMPTZ) FROM PUBLIC;"),
+    ),
+    (
+        "wave4_function_missing_security_definer",
+        replace_once("SECURITY DEFINER\n", ""),
+    ),
+    (
+        "wave4_trigger_missing_search_path",
+        replace_once(
+            "LANGUAGE plpgsql\nSET search_path = pg_catalog\nAS $$\nBEGIN\n    IF TG_OP",
+            "LANGUAGE plpgsql\nAS $$\nBEGIN\n    IF TG_OP",
+        ),
+    ),
+    (
+        "wave4_function_missing_search_path",
+        replace_once(
+            "CREATE FUNCTION runtime.audit_retention_tenants(p_cutoff TIMESTAMPTZ)\nRETURNS TABLE(tenant_id core.jixia_uuidv7)\nLANGUAGE plpgsql\nSTABLE\nSECURITY DEFINER\nSET search_path = pg_catalog",
+            "CREATE FUNCTION runtime.audit_retention_tenants(p_cutoff TIMESTAMPTZ)\nRETURNS TABLE(tenant_id core.jixia_uuidv7)\nLANGUAGE plpgsql\nSTABLE\nSECURITY DEFINER",
+        ),
+    ),
+    (
+        "wave4_remove_owner_alter",
+        remove_line(
+            "ALTER FUNCTION runtime.audit_retention_tenants(TIMESTAMPTZ) OWNER TO jixia_audit_retention;"
+        ),
+    ),
+    (
+        "wave4_trigger_missing_365_days",
+        replace_once(
+            "OLD.occurred_at < (pg_catalog.now() - interval '365 days')",
+            "OLD.occurred_at < (pg_catalog.now() - interval '364 days')",
+        ),
+    ),
+    (
+        "wave4_trigger_missing_current_user",
+        replace_once("       AND current_user = 'jixia_audit_retention'\n", ""),
+    ),
+    (
+        "wave4_trigger_missing_purge_guc",
+        replace_once(
+            "       AND pg_catalog.current_setting('jixia.audit_retention_purge', true) = 'on'\n",
+            "",
+        ),
+    ),
+    (
+        "wave4_trigger_security_definer",
+        replace_once(
+            "LANGUAGE plpgsql\nSET search_path = pg_catalog\nAS $$\nBEGIN\n    IF TG_OP",
+            "LANGUAGE plpgsql\nSECURITY DEFINER\nSET search_path = pg_catalog\nAS $$\nBEGIN\n    IF TG_OP",
+        ),
+    ),
+    (
+        "wave4_remove_trigger_function_replacement",
+        remove_block(
+            "CREATE OR REPLACE FUNCTION core.prevent_audit_log_mutation()\n"
+            "RETURNS trigger\n"
+            "LANGUAGE plpgsql\n"
+            "SET search_path = pg_catalog\n"
+            "AS $$\n"
+            "BEGIN\n"
+            "    IF TG_OP = 'DELETE'\n"
+            "       AND current_user = 'jixia_audit_retention'\n"
+            "       AND pg_catalog.current_setting('jixia.audit_retention_purge', true) = 'on'\n"
+            "       AND OLD.occurred_at < (pg_catalog.now() - interval '365 days')\n"
+            "    THEN\n"
+            "        RETURN OLD;\n"
+            "    END IF;\n"
+            "    RAISE EXCEPTION 'core.audit_logs is append-only and rejects UPDATE and DELETE'\n"
+            "        USING ERRCODE = '42501';\n"
+            "END;\n"
+            "$$;\n"
+        ),
+    ),
+    (
+        "wave4_register_old_nine_parameters",
+        replace_once(
+            "CREATE FUNCTION runtime.register_audit_archive_batch(\n"
+            "  p_batch_id core.jixia_uuidv7,\n"
+            "  p_tenant_id core.jixia_uuidv7,",
+            "CREATE FUNCTION runtime.register_audit_archive_batch(\n"
+            "  p_tenant_id core.jixia_uuidv7,",
+        ),
+    ),
+    (
+        "wave4_purge_for_update_skip_locked",
+        replace_once(
+            "    ORDER BY a.occurred_at ASC, a.id ASC\n"
+            "    LIMIT p_chunk_limit\n"
+            "  ),\n"
+            "  deleted AS (",
+            "    ORDER BY a.occurred_at ASC, a.id ASC\n"
+            "    LIMIT p_chunk_limit\n"
+            "    FOR UPDATE SKIP LOCKED\n"
+            "  ),\n"
+            "  deleted AS (",
+        ),
+    ),
+    (
+        "wave4_purge_missing_advisory_lock",
+        replace_once(
+            "  PERFORM pg_catalog.pg_advisory_xact_lock(\n"
+            "    pg_catalog.hashtextextended('jixia.audit_retention:' || p_tenant_id::text, 0)\n"
+            "  );\n",
+            "",
+        ),
+    ),
+    (
+        "wave4_purge_missing_cutoff_recheck",
+        replace_once(
+            "  IF v_cutoff_occurred_at > pg_catalog.now() - interval '365 days' THEN\n"
+            "    RAISE EXCEPTION 'audit archive cutoff must be at least 365 days in the past'\n"
+            "      USING ERRCODE = '22023';\n"
+            "  END IF;\n",
+            "",
+        ),
+    ),
+    (
+        "wave4_remove_archive_cutoff_check",
+        remove_line(
+            "  CONSTRAINT audit_archive_batches_cutoff_check CHECK (max_occurred_at < cutoff_occurred_at),"
+        ),
+    ),
+    (
+        "wave4_remove_archive_grant",
+        remove_line(
+            "GRANT SELECT, INSERT, UPDATE ON runtime.audit_archive_batches TO jixia_audit_retention;"
+        ),
+    ),
+    (
+        "wave4_remove_role_audit_delete_grant",
+        remove_line("GRANT SELECT, INSERT, DELETE ON core.audit_logs TO jixia_audit_retention;"),
+    ),
+    (
+        "wave4_core_table_tamper",
+        append_sql("ALTER TABLE core.audit_logs DISABLE ROW LEVEL SECURITY;"),
+    ),
+    (
+        "wave4_begin_statement",
+        append_sql("BEGIN;"),
+    ),
+    (
+        "wave4_password_statement",
+        append_sql("CREATE ROLE shadow_audit LOGIN PASSWORD 'secret';"),
+    ),
+    (
+        "wave4_with_grant_option",
+        append_sql(
+            "GRANT SELECT ON runtime.audit_archive_batches TO jixia_audit_retention WITH GRANT OPTION;"
+        ),
+    ),
+    (
+        "wave4_policy_weak_with_check",
+        replace_once(
+            "WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);",
+            "WITH CHECK (true);",
         ),
     ),
 ]
@@ -605,13 +823,25 @@ def main() -> int:
         check_negative_case(name, mutate, failures, MIGRATION_0003)
     for name, mutate in CASES_0004:
         check_negative_case(name, mutate, failures, MIGRATION_0004)
+    for name, mutate in CASES_0005:
+        check_negative_case(name, mutate, failures, MIGRATION_0005)
     if failures:
         print(f"NEGATIVE_GUARDRAIL_SUITE_FAILED ({len(failures)} failures):")
         for failure in failures:
             print(f"  - {failure}")
         return 1
     total_cases = (
-        len(CASES) + len(CASES_0003) + len(CASES_0004) + len(WAVE3_CASES) + 5 + 4
+        len(CASES)
+        + len(CASES_0003)
+        + len(CASES_0004)
+        + len(CASES_0005)
+        + len(WAVE3_CASES)
+        + 1
+        + 3
+        + 3
+        + 9
+        + 4
+        + 5
     )
     print(f"NEGATIVE_GUARDRAIL_SUITE_OK cases={total_cases} baseline=valid")
     return 0

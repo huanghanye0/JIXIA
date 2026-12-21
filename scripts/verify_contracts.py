@@ -85,6 +85,7 @@ ADR_FILES = [
     "docs/decisions/0009-archival-retention-and-audit-redaction.md",
     "docs/decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md",
     "docs/decisions/0011-outbox-dispatch-and-retention.md",
+    "docs/decisions/0012-audit-retention-and-phase1-hardening.md",
 ]
 
 EXPECTED_WORKSPACE_MEMBERS = [
@@ -203,6 +204,7 @@ REQUIRED_FOUNDATION_TARGETS = [
     "docs/decisions/0009-archival-retention-and-audit-redaction.md",
     "docs/decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md",
     "docs/decisions/0011-outbox-dispatch-and-retention.md",
+    "docs/decisions/0012-audit-retention-and-phase1-hardening.md",
     "contracts/database/v1/core-schema.sql",
     "contracts/database/v1/verify-rls.sql",
     "contracts/database/v1/verify-rls-mutation.sql",
@@ -542,6 +544,7 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
         "migrations/0002_wave0_runtime_support.sql",
         "migrations/0003_wave2_approval_requests.sql",
         "migrations/0004_wave3_outbox_dispatch.sql",
+        "migrations/0005_wave4_audit_retention.sql",
         "crates/domain-identity/Cargo.toml", "crates/domain-space/Cargo.toml",
         "crates/domain-authz/Cargo.toml", "crates/domain-audit/Cargo.toml",
         "crates/domain-resources/Cargo.toml",
@@ -689,15 +692,19 @@ def parse_grant_statement(statement: str) -> list[tuple[str, str, str, str]]:
     if not privileges:
         raise ValueError("GRANT without privileges")
     target = match.group(2).strip()
-    schema_match = re.fullmatch(r"SCHEMA\s+([A-Za-z_][A-Za-z0-9_]*)", target, re.IGNORECASE)
+    targets: list[tuple[str, str]] = []
+    schema_match = re.fullmatch(r"SCHEMA\s+(.+)", target, re.IGNORECASE)
     if schema_match:
-        object_kind = "SCHEMA"
-        object_name = schema_match.group(1).lower()
+        schema_names = [item.strip().lower() for item in schema_match.group(1).split(",")]
+        if not schema_names or any(
+            re.fullmatch(r"[a-z_][a-z0-9_]*", name) is None for name in schema_names
+        ):
+            raise ValueError("unrecognized GRANT schema list")
+        targets = [("SCHEMA", name) for name in schema_names]
     else:
         function_match = re.fullmatch(r"FUNCTION\s+(.+)", target, re.IGNORECASE)
         if function_match:
-            object_kind = "FUNCTION"
-            object_name = normalize_sql_signature(function_match.group(1))
+            targets = [("FUNCTION", normalize_sql_signature(function_match.group(1)))]
         else:
             table_target = re.sub(r"^TABLE\s+", "", target, flags=re.IGNORECASE).strip()
             table_match = re.fullmatch(
@@ -706,14 +713,16 @@ def parse_grant_statement(statement: str) -> list[tuple[str, str, str, str]]:
             )
             if table_match is None:
                 raise ValueError("unrecognized GRANT target")
-            object_kind = "TABLE"
-            object_name = f"{table_match.group(1).lower()}.{table_match.group(2).lower()}"
+            targets = [
+                ("TABLE", f"{table_match.group(1).lower()}.{table_match.group(2).lower()}")
+            ]
     roles = [role.strip().strip('"').lower() for role in match.group(3).split(",") if role.strip()]
     if not roles:
         raise ValueError("GRANT without grantee")
     return [
         (role, object_kind, object_name, privilege)
         for role in roles
+        for object_kind, object_name in targets
         for privilege in privileges
     ]
 
@@ -1393,6 +1402,399 @@ def check_migration_0004(failures: list[str]) -> None:
         )
 
 
+def check_migration_0005(failures: list[str]) -> None:
+    path = ROOT / "migrations/0005_wave4_audit_retention.sql"
+    if not path.is_file():
+        failures.append("missing migrations/0005_wave4_audit_retention.sql")
+        return
+    text = path.read_text(encoding="utf-8")
+    flat = re.sub(r"\s+", " ", text).lower()
+    required_fragments = [
+        "CREATE ROLE jixia_audit_retention NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS NOLOGIN;",
+        "GRANT USAGE ON SCHEMA core, runtime TO jixia_audit_retention;",
+        "GRANT SELECT, INSERT, DELETE ON core.audit_logs TO jixia_audit_retention;",
+        "GRANT SELECT ON core.tenants TO jixia_audit_retention;",
+        "CREATE OR REPLACE FUNCTION core.prevent_audit_log_mutation()",
+        "SET search_path = pg_catalog",
+        "TG_OP = 'DELETE'",
+        "current_user = 'jixia_audit_retention'",
+        "pg_catalog.current_setting('jixia.audit_retention_purge', true) = 'on'",
+        "OLD.occurred_at < (pg_catalog.now() - interval '365 days')",
+        "USING ERRCODE = '42501'",
+        "CREATE TABLE runtime.audit_archive_batches (",
+        "id core.jixia_uuidv7 PRIMARY KEY DEFAULT uuidv7()",
+        "tenant_id core.jixia_uuidv7 NOT NULL REFERENCES core.tenants (id) ON DELETE RESTRICT",
+        "cutoff_occurred_at TIMESTAMPTZ NOT NULL",
+        "row_count BIGINT NOT NULL CHECK (row_count > 0)",
+        "min_occurred_at TIMESTAMPTZ NOT NULL",
+        "min_audit_id core.jixia_uuidv7 NOT NULL",
+        "max_occurred_at TIMESTAMPTZ NOT NULL",
+        "max_audit_id core.jixia_uuidv7 NOT NULL",
+        "sha256_hex TEXT NOT NULL CHECK (sha256_hex ~ '^[0-9a-f]{64}$')",
+        "archive_uri TEXT NOT NULL CHECK (length(archive_uri) BETWEEN 1 AND 1024)",
+        "status TEXT NOT NULL CHECK (status IN ('exported', 'purged'))",
+        "exported_at TIMESTAMPTZ NOT NULL DEFAULT now()",
+        "purged_at TIMESTAMPTZ",
+        "purged_rows BIGINT NOT NULL DEFAULT 0 CHECK (purged_rows >= 0)",
+        "(min_occurred_at < max_occurred_at) OR (min_occurred_at = max_occurred_at AND min_audit_id <= max_audit_id)",
+        "max_occurred_at < cutoff_occurred_at",
+        "(status = 'exported' AND purged_at IS NULL) OR (status = 'purged' AND purged_at IS NOT NULL)",
+        "purged_rows <= row_count",
+        "CREATE INDEX audit_archive_batches_tenant_status_idx ON runtime.audit_archive_batches (tenant_id, status, exported_at DESC);",
+        "ALTER TABLE runtime.audit_archive_batches ENABLE ROW LEVEL SECURITY;",
+        "ALTER TABLE runtime.audit_archive_batches FORCE ROW LEVEL SECURITY;",
+        "CREATE POLICY audit_archive_batches_tenant_isolation ON runtime.audit_archive_batches FOR ALL",
+        "REVOKE ALL ON runtime.audit_archive_batches FROM PUBLIC;",
+        "GRANT SELECT, INSERT, UPDATE ON runtime.audit_archive_batches TO jixia_audit_retention;",
+        "CREATE FUNCTION runtime.audit_retention_tenants(p_cutoff TIMESTAMPTZ)",
+        "CREATE FUNCTION runtime.export_expired_audit_batch(",
+        "CREATE FUNCTION runtime.register_audit_archive_batch(",
+        "p_batch_id core.jixia_uuidv7",
+        "p_tenant_id core.jixia_uuidv7",
+        "p_cutoff TIMESTAMPTZ",
+        "p_row_count BIGINT",
+        "p_min_occurred_at TIMESTAMPTZ",
+        "p_min_audit_id core.jixia_uuidv7",
+        "p_max_occurred_at TIMESTAMPTZ",
+        "p_max_audit_id core.jixia_uuidv7",
+        "p_sha256_hex TEXT",
+        "p_archive_uri TEXT",
+        "CREATE FUNCTION runtime.purge_archived_audit_chunk(",
+        "p_chunk_limit INTEGER",
+        "p_correlation_id UUID",
+        "PERFORM pg_catalog.pg_advisory_xact_lock(",
+        "hashtextextended('jixia.audit_retention:' || p_tenant_id::text, 0)",
+        "SELECT b.status,",
+        "WHERE b.id = p_batch_id",
+        "p_limit < 1 OR p_limit > 5000",
+        "p_chunk_limit < 1 OR p_chunk_limit > 5000",
+        "PERFORM pg_catalog.set_config('jixia.audit_retention_purge', 'on', true);",
+        "WITH target AS (",
+        "DELETE FROM core.audit_logs AS a",
+        "USING target AS t",
+        "RETURNING a.id",
+        "SELECT count(*) INTO v_deleted FROM deleted;",
+        "v_purged_rows + v_deleted > v_row_count",
+        "v_cutoff_occurred_at > pg_catalog.now() - interval '365 days'",
+        "IF v_status = 'purged' THEN",
+        "status = 'purged'",
+        "purged_at = pg_catalog.now()",
+        "action,",
+        "'audit.retention.purged'",
+        "'audit_log'",
+        "'maintenance.audit_retention_purged'",
+        "batch_completed",
+    ]
+    for fragment in required_fragments:
+        if fragment.lower() not in flat:
+            failures.append(
+                f"0005_wave4_audit_retention.sql missing invariant fragment: {fragment}"
+            )
+    if re.search(
+        r"CREATE POLICY audit_archive_batches_tenant_isolation\s+ON runtime\.audit_archive_batches\s+"
+        r"FOR ALL\s+USING \(tenant_id = NULLIF\(current_setting\('app\.current_tenant_id', true\), ''\)::uuid\)\s+"
+        r"WITH CHECK \(tenant_id = NULLIF\(current_setting\('app\.current_tenant_id', true\), ''\)::uuid\);",
+        text,
+        re.DOTALL | re.IGNORECASE,
+    ) is None:
+        failures.append(
+            "0005_wave4_audit_retention.sql policy must use fail-closed tenant_isolation USING/WITH CHECK"
+        )
+    if re.search(r"\bPASSWORD\b", text, re.IGNORECASE):
+        failures.append("0005 migration SQL must not contain hardcoded passwords")
+    if re.search(r"\b(?:BEGIN|COMMIT)\s*;", text, re.IGNORECASE):
+        failures.append("migrations must not contain explicit BEGIN/COMMIT; SQLx wraps transactions")
+    if re.search(r"\bWITH\s+GRANT\s+OPTION\b", text, re.IGNORECASE):
+        failures.append("GRANT ... WITH GRANT OPTION is forbidden in 0005 migration")
+    if re.search(r"\bFOR\s+UPDATE\s+SKIP\s+LOCKED\b", text, re.IGNORECASE):
+        failures.append(
+            "0005 migration must not use FOR UPDATE SKIP LOCKED because jixia_audit_retention has zero UPDATE privilege"
+        )
+    if re.search(r"\bUPDATE\b[^;]*\bON\s+core\.audit_logs\b", text, re.IGNORECASE | re.DOTALL):
+        failures.append(
+            "0005 migration must not grant any table-level or column-level UPDATE on core.audit_logs"
+        )
+    if re.search(r"\bUPDATE\s+core\.audit_logs\b", text, re.IGNORECASE):
+        failures.append("0005 migration must not update core.audit_logs")
+
+    statements = split_sql_statements(text)
+    allowed_patterns = [
+        r"^CREATE\s+ROLE\b",
+        r"^GRANT\b",
+        r"^REVOKE\b",
+        r"^CREATE\s+TABLE\b",
+        r"^CREATE\s+INDEX\b",
+        r"^ALTER\s+TABLE\b",
+        r"^CREATE\s+POLICY\b",
+        r"^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b",
+        r"^ALTER\s+FUNCTION\b",
+    ]
+    expected_runtime_functions = {
+        "runtime.audit_retention_tenants": (
+            "create function runtime.audit_retention_tenants(p_cutoff timestamptz)"
+        ),
+        "runtime.export_expired_audit_batch": (
+            "create function runtime.export_expired_audit_batch(p_tenant_id core.jixia_uuidv7, "
+            "p_cutoff timestamptz, p_after_occurred_at timestamptz, p_after_id core.jixia_uuidv7, p_limit integer)"
+        ),
+        "runtime.register_audit_archive_batch": (
+            "create function runtime.register_audit_archive_batch(p_batch_id core.jixia_uuidv7, "
+            "p_tenant_id core.jixia_uuidv7, p_cutoff timestamptz, p_row_count bigint, "
+            "p_min_occurred_at timestamptz, p_min_audit_id core.jixia_uuidv7, "
+            "p_max_occurred_at timestamptz, p_max_audit_id core.jixia_uuidv7, "
+            "p_sha256_hex text, p_archive_uri text)"
+        ),
+        "runtime.purge_archived_audit_chunk": (
+            "create function runtime.purge_archived_audit_chunk(p_batch_id core.jixia_uuidv7, "
+            "p_tenant_id core.jixia_uuidv7, p_chunk_limit integer, p_correlation_id uuid)"
+        ),
+    }
+    expected_function_signatures = {
+        "runtime.audit_retention_tenants(timestamptz)",
+        "runtime.export_expired_audit_batch(core.jixia_uuidv7,timestamptz,timestamptz,core.jixia_uuidv7,integer)",
+        (
+            "runtime.register_audit_archive_batch(core.jixia_uuidv7,core.jixia_uuidv7,"
+            "timestamptz,bigint,timestamptz,core.jixia_uuidv7,timestamptz,core.jixia_uuidv7,text,text)"
+        ),
+        "runtime.purge_archived_audit_chunk(core.jixia_uuidv7,core.jixia_uuidv7,integer,uuid)",
+    }
+    role_statements: list[str] = []
+    runtime_function_statements: list[str] = []
+    trigger_function_statements: list[str] = []
+    found_runtime_functions: list[str] = []
+    actual_owner_alters: list[tuple[str, str]] = []
+    actual_revokes: list[tuple[str, str]] = []
+    actual_grants: list[tuple[str, str, str, str]] = []
+    for statement in statements:
+        stripped = statement.strip()
+        lower = stripped.lower()
+        if not any(re.match(pattern, stripped, re.IGNORECASE) for pattern in allowed_patterns):
+            failures.append(
+                "0005_wave4_audit_retention.sql contains an unexpected statement: "
+                + stripped[:80]
+            )
+            continue
+        if lower.startswith("create role"):
+            role_statements.append(stripped)
+            continue
+        if lower.startswith("create table"):
+            if not re.match(
+                r"^CREATE\s+TABLE\s+runtime\.audit_archive_batches\s*\(",
+                stripped,
+                re.IGNORECASE,
+            ):
+                failures.append(
+                    "0005_wave4_audit_retention.sql must only create runtime.audit_archive_batches"
+                )
+            if re.search(r"\bpublic\.", lower):
+                failures.append(
+                    "0005_wave4_audit_retention.sql must not create or reference public schema tables"
+                )
+            continue
+        if lower.startswith("create index"):
+            if not re.match(
+                r"^CREATE\s+INDEX\s+audit_archive_batches_tenant_status_idx\s+ON\s+runtime\.audit_archive_batches\s*\(",
+                stripped,
+                re.IGNORECASE,
+            ):
+                failures.append(
+                    "0005_wave4_audit_retention.sql index must target runtime.audit_archive_batches"
+                )
+            if re.search(r"\b(?:core|public)\.", lower):
+                failures.append(
+                    "0005_wave4_audit_retention.sql index must not touch core or public schemas"
+                )
+            continue
+        if lower.startswith("alter table"):
+            if not re.match(
+                r"^ALTER\s+TABLE\s+runtime\.audit_archive_batches\s+(?:ENABLE|FORCE)\s+ROW\s+LEVEL\s+SECURITY\s*$",
+                stripped,
+                re.IGNORECASE,
+            ):
+                failures.append(
+                    "0005_wave4_audit_retention.sql may only ENABLE/FORCE RLS on runtime.audit_archive_batches"
+                )
+            if re.search(r"\b(?:core|public)\.", lower):
+                failures.append(
+                    "0005_wave4_audit_retention.sql must not modify core or public schemas"
+                )
+            continue
+        if lower.startswith("create policy"):
+            if not re.match(
+                r"^CREATE\s+POLICY\s+audit_archive_batches_tenant_isolation\s+ON\s+runtime\.audit_archive_batches\b",
+                stripped,
+                re.IGNORECASE,
+            ):
+                failures.append(
+                    "0005_wave4_audit_retention.sql must only create the archive batches tenant isolation policy"
+                )
+            if re.search(r"\b(?:core|public)\.", lower):
+                failures.append(
+                    "0005_wave4_audit_retention.sql policy must not touch core or public schemas"
+                )
+            continue
+        if re.match(r"^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b", stripped, re.IGNORECASE):
+            if lower.startswith("create or replace function core.prevent_audit_log_mutation()"):
+                trigger_function_statements.append(stripped)
+                if re.search(r"\bSECURITY\s+DEFINER\b", stripped, re.IGNORECASE):
+                    failures.append(
+                        "core.prevent_audit_log_mutation must remain SECURITY INVOKER"
+                    )
+                if not re.search(r"\bSET\s+search_path\s*=\s*pg_catalog\b", stripped, re.IGNORECASE):
+                    failures.append(
+                        "core.prevent_audit_log_mutation must set search_path = pg_catalog"
+                    )
+                continue
+            lowered_statement = re.sub(r"\s+", " ", stripped).lower()
+            lowered_statement = re.sub(r"\(\s+", "(", lowered_statement)
+            lowered_statement = re.sub(r"\s+\)", ")", lowered_statement)
+            matched_name = None
+            for name, expected_header in expected_runtime_functions.items():
+                if lowered_statement.startswith(expected_header):
+                    matched_name = name
+                    break
+            if matched_name is None:
+                failures.append(
+                    "0005_wave4_audit_retention.sql has an unexpected or malformed CREATE FUNCTION: "
+                    + stripped[:120]
+                )
+                continue
+            found_runtime_functions.append(matched_name)
+            runtime_function_statements.append(stripped)
+            if not re.search(r"\bSECURITY\s+DEFINER\b", stripped, re.IGNORECASE):
+                failures.append(f"function {matched_name} must be SECURITY DEFINER")
+            if not re.search(r"\bSET\s+search_path\s*=\s*pg_catalog\b", stripped, re.IGNORECASE):
+                failures.append(f"function {matched_name} must set search_path = pg_catalog")
+            continue
+        if lower.startswith("alter function"):
+            owner_match = re.match(
+                r"^ALTER\s+FUNCTION\s+(.+?)\s+OWNER\s+TO\s+([A-Za-z_][A-Za-z0-9_]*)\s*$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if owner_match is None:
+                failures.append("unparseable ALTER FUNCTION OWNER statement in 0005 migration")
+                continue
+            actual_owner_alters.append(
+                (
+                    normalize_sql_signature(owner_match.group(1)),
+                    owner_match.group(2).lower(),
+                )
+            )
+            continue
+        if lower.startswith("revoke"):
+            revoke_match = re.match(
+                r"^REVOKE\s+ALL(?:\s+PRIVILEGES)?\s+ON\s+(?:FUNCTION\s+)?(.+?)\s+FROM\s+(.+?)\s*$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if revoke_match is None:
+                failures.append("unparseable REVOKE statement in 0005 migration")
+                continue
+            target = revoke_match.group(1)
+            target_key = (
+                normalize_sql_signature(target)
+                if "(" in target
+                else target.strip().strip('"').lower()
+            )
+            for grantee in revoke_match.group(2).split(","):
+                cleaned = grantee.strip().strip('"').upper()
+                if cleaned:
+                    actual_revokes.append((target_key, cleaned))
+            continue
+        if lower.startswith("grant"):
+            if re.search(r"\bWITH\s+GRANT\s+OPTION\b", stripped, re.IGNORECASE):
+                failures.append("GRANT ... WITH GRANT OPTION is forbidden in 0005 migration")
+            try:
+                grants = parse_grant_statement(stripped)
+            except ValueError as error:
+                failures.append(f"unparseable GRANT statement in 0005 migration: {error}")
+                continue
+            for grant in grants:
+                if grant[0] == "public":
+                    failures.append(
+                        "0005_wave4_audit_retention.sql must not grant privileges to PUBLIC"
+                    )
+                actual_grants.append(grant)
+            continue
+
+    if len(role_statements) != 1:
+        failures.append(
+            "0005_wave4_audit_retention.sql must declare exactly one CREATE ROLE, "
+            f"found {len(role_statements)}"
+        )
+    else:
+        role_match = re.match(r"^CREATE\s+ROLE\s+(\S+)(.*)$", role_statements[0], re.IGNORECASE)
+        if role_match is None or role_match.group(1).strip('"').lower() != "jixia_audit_retention":
+            failures.append("jixia_audit_retention role declaration is malformed or renamed")
+        else:
+            attributes = set(role_match.group(2).upper().split())
+            expected_role_attributes = {
+                "NOSUPERUSER",
+                "NOCREATEDB",
+                "NOCREATEROLE",
+                "BYPASSRLS",
+                "NOLOGIN",
+            }
+            if attributes != expected_role_attributes:
+                failures.append(
+                    "jixia_audit_retention role attributes must be exactly "
+                    f"{sorted(expected_role_attributes)}, found {sorted(attributes)}"
+                )
+    if len(trigger_function_statements) != 1:
+        failures.append(
+            "0005_wave4_audit_retention.sql must declare exactly one trigger function replacement, "
+            f"found {len(trigger_function_statements)}"
+        )
+    if len(runtime_function_statements) != 4:
+        failures.append(
+            "0005_wave4_audit_retention.sql must declare exactly four runtime functions "
+            f"(case-insensitive), found {len(runtime_function_statements)}"
+        )
+    if sorted(found_runtime_functions) != sorted(expected_runtime_functions):
+        failures.append(
+            "0005_wave4_audit_retention.sql function set mismatch: "
+            f"found {sorted(found_runtime_functions)}"
+        )
+    expected_owner_alters = [
+        (signature, "jixia_audit_retention")
+        for signature in sorted(expected_function_signatures)
+    ]
+    if sorted(actual_owner_alters) != expected_owner_alters:
+        failures.append(
+            "0005_wave4_audit_retention.sql function ownership mismatch: "
+            f"found {sorted(actual_owner_alters)}"
+        )
+    expected_revokes = sorted(
+        [("runtime.audit_archive_batches", "PUBLIC")]
+        + [(signature, "PUBLIC") for signature in expected_function_signatures]
+    )
+    if sorted(actual_revokes) != expected_revokes:
+        failures.append(
+            "0005_wave4_audit_retention.sql REVOKE set mismatch: "
+            f"found {sorted(actual_revokes)}"
+        )
+    expected_grants = {
+        ("jixia_audit_retention", "SCHEMA", "core", "USAGE"),
+        ("jixia_audit_retention", "SCHEMA", "runtime", "USAGE"),
+        ("jixia_audit_retention", "TABLE", "core.audit_logs", "SELECT"),
+        ("jixia_audit_retention", "TABLE", "core.audit_logs", "INSERT"),
+        ("jixia_audit_retention", "TABLE", "core.audit_logs", "DELETE"),
+        ("jixia_audit_retention", "TABLE", "core.tenants", "SELECT"),
+        ("jixia_audit_retention", "TABLE", "runtime.audit_archive_batches", "SELECT"),
+        ("jixia_audit_retention", "TABLE", "runtime.audit_archive_batches", "INSERT"),
+        ("jixia_audit_retention", "TABLE", "runtime.audit_archive_batches", "UPDATE"),
+    }
+    actual_grant_set = set(actual_grants)
+    if len(actual_grants) != len(actual_grant_set) or actual_grant_set != expected_grants:
+        missing = sorted(expected_grants - actual_grant_set)
+        extra = sorted(actual_grant_set - expected_grants)
+        failures.append(
+            "0005_wave4_audit_retention.sql GRANT set mismatch: "
+            f"missing={missing} extra={extra}"
+        )
+
+
 def check_ci(failures: list[str]) -> None:
     path = ROOT / ".github/workflows/ci.yml"
     if not path.is_file():
@@ -1456,6 +1858,7 @@ def check_ci(failures: list[str]) -> None:
         "migrations/0002_wave0_runtime_support.sql",
         "migrations/0003_wave2_approval_requests.sql",
         "migrations/0004_wave3_outbox_dispatch.sql",
+        "migrations/0005_wave4_audit_retention.sql",
         "JIXIA_OUTBOX_DISPATCHER_ENABLED",
         "cargo test -p jixia-kernel -p jixia-server",
     ]
@@ -2214,6 +2617,7 @@ def main() -> int:
     check_core_schema(failures)
     check_migrations(failures)
     check_migration_0004(failures)
+    check_migration_0005(failures)
     check_language_and_db_tag(failures)
     link_map = check_markdown_links(failures)
     check_foundation_index(failures, link_map)

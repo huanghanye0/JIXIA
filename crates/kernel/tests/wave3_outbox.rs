@@ -433,14 +433,14 @@ fn wave3_outbox_migration_role_functions_and_consumer_rls() {
             sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'runtime'")
                 .fetch_one(&superuser)
                 .await?;
-        assert_eq!(runtime_tables, 4);
+        assert_eq!(runtime_tables, 5);
         let runtime_functions: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
              WHERE n.nspname = 'runtime'",
         )
         .fetch_one(&superuser)
         .await?;
-        assert_eq!(runtime_functions, 4);
+        assert_eq!(runtime_functions, 8);
         let hardened_functions: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
              WHERE n.nspname = 'runtime' AND p.prosecdef \
@@ -1992,4 +1992,183 @@ fn wave3_outbox_retention_not_starved_by_continuous_dispatch() {
     if let Err(error) = outcome {
         panic!("wave3 outbox retention busy starvation test failed: {error}");
     }
+}
+
+#[test]
+fn wave4_dispatcher_partial_tenant_failure_does_not_starve_healthy_tenant() {
+    let Some(env) = support::load() else {
+        return;
+    };
+    let _guard = serial_guard();
+    let outcome = sqlx::test_block_on(async move {
+        run_migrations(&env.migrator_url).await?;
+        let superuser = connect_superuser(&env.migrator_url).await?;
+        let bad = seed_tenant(&superuser).await?;
+        let healthy = seed_tenant(&superuser).await?;
+        let bad_event = insert_event(
+            &superuser,
+            SeedEvent::valid(bad.tenant_id, Some(bad.actor_id), "resource.created")?,
+        )
+        .await?;
+        let mut healthy_events = Vec::new();
+        for _ in 0..8 {
+            healthy_events.push(
+                insert_event(
+                    &superuser,
+                    SeedEvent::valid(
+                        healthy.tenant_id,
+                        Some(healthy.actor_id),
+                        "resource.created",
+                    )?,
+                )
+                .await?,
+            );
+        }
+        let failure_function = format!(
+            "CREATE OR REPLACE FUNCTION runtime.wave4_injected_outbox_failure() \
+             RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN \
+               IF OLD.tenant_id = '{}' THEN \
+                 RAISE EXCEPTION 'injected outbox failure' USING ERRCODE = '40001'; \
+               END IF; \
+               RETURN NEW; \
+             END; $$",
+            bad.tenant_id.as_uuid()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(failure_function))
+            .execute(&superuser)
+            .await?;
+        sqlx::query(
+            "CREATE TRIGGER wave4_injected_outbox_failure \
+             BEFORE UPDATE ON core.outbox_events \
+             FOR EACH ROW EXECUTE FUNCTION runtime.wave4_injected_outbox_failure()",
+        )
+        .execute(&superuser)
+        .await?;
+
+        let pools = Arc::new(DbPools::connect(&env.app_url, &env.app_url).await?);
+        let transport = TestTransport::new();
+        let policy = BackoffPolicy::new(5, 100, 3_600_000)?;
+        let dispatcher = Arc::new(make_dispatcher_with_timing(
+            Arc::clone(&pools),
+            Arc::new(transport.clone()),
+            policy,
+            1,
+            Duration::from_millis(50),
+            Duration::from_secs(3600),
+        )?);
+        let stop = Arc::new(AtomicBool::new(false));
+        let task_stop = Arc::clone(&stop);
+        let started = Instant::now();
+        let task =
+            sqlx::__rt::spawn(
+                async move { dispatcher.run_forever(shutdown_future(task_stop)).await },
+            );
+        let deadline = started + Duration::from_secs(5);
+        let mut all_delivered = false;
+        while Instant::now() < deadline {
+            let counts = transport.delivered_counts();
+            if healthy_events
+                .iter()
+                .all(|event_id| counts.get(event_id).copied() == Some(1))
+            {
+                all_delivered = true;
+                break;
+            }
+            sqlx::__rt::yield_now().await;
+        }
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::SeqCst);
+        let run_result = task.await;
+        sqlx::query("DROP TRIGGER wave4_injected_outbox_failure ON core.outbox_events")
+            .execute(&superuser)
+            .await?;
+        sqlx::query("DROP FUNCTION runtime.wave4_injected_outbox_failure()")
+            .execute(&superuser)
+            .await?;
+        cleanup_events(&superuser, bad.tenant_id).await?;
+        cleanup_events(&superuser, healthy.tenant_id).await?;
+        pools.close().await;
+        superuser.close().await;
+
+        run_result?;
+        assert!(
+            all_delivered,
+            "healthy tenant events were starved by a failing tenant: elapsed_ms={}",
+            elapsed.as_millis()
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "partial dispatch failures must use a short capped backoff, elapsed_ms={}",
+            elapsed.as_millis()
+        );
+        println!(
+            "W4_DISPATCH_PARTIAL_TENANT_ISOLATION healthy_events=8 failed_tenants=1 elapsed_ms={}",
+            elapsed.as_millis()
+        );
+        let _ = bad_event;
+        Ok::<(), Box<dyn Error>>(())
+    });
+    if let Err(error) = outcome {
+        panic!("wave4 dispatcher partial tenant failure test failed: {error}");
+    }
+}
+
+#[test]
+fn wave4_dispatcher_retention_backoff_is_independent_from_dispatch_success() {
+    use jixia_kernel::outbox::dispatcher::{DispatchRoundSignal, DispatcherBackoffState};
+
+    let policy = match BackoffPolicy::new(5, 100, 1_000) {
+        Ok(value) => value,
+        Err(error) => panic!("valid backoff policy rejected: {error}"),
+    };
+    let idle = Duration::from_millis(50);
+    let mut state = DispatcherBackoffState::new();
+    let first = state.on_retention_outcome(false, &policy);
+    let second = state.on_retention_outcome(false, &policy);
+    let third = state.on_retention_outcome(false, &policy);
+    assert_eq!(first, Some(Duration::from_millis(100)));
+    assert_eq!(second, Some(Duration::from_millis(200)));
+    assert_eq!(third, Some(Duration::from_millis(400)));
+    assert_eq!(state.retention_error_streak(), 3);
+
+    assert_eq!(
+        state.on_dispatch_outcome(DispatchRoundSignal::FullSuccess, &policy, idle),
+        None
+    );
+    assert_eq!(state.dispatch_error_streak(), 0);
+    assert_eq!(
+        state.retention_error_streak(),
+        3,
+        "healthy dispatch must not reset retention failure backoff"
+    );
+    assert_eq!(
+        state.on_retention_outcome(false, &policy),
+        Some(Duration::from_millis(800))
+    );
+    assert_eq!(
+        state.on_retention_outcome(false, &policy),
+        Some(Duration::from_millis(1_000))
+    );
+    assert_eq!(
+        state.on_clock_outcome(false, &policy),
+        Some(Duration::from_millis(100)),
+        "clock failures use their own streak"
+    );
+    assert_eq!(state.clock_error_streak(), 1);
+    assert_eq!(state.retention_error_streak(), 5);
+    assert_eq!(
+        state.on_dispatch_outcome(DispatchRoundSignal::PartialProgress, &policy, idle),
+        Some(idle)
+    );
+    assert_eq!(state.dispatch_error_streak(), 0);
+    assert_eq!(state.retention_error_streak(), 5);
+    assert_eq!(state.clock_error_streak(), 1);
+    assert_eq!(state.on_retention_outcome(true, &policy), None);
+    assert_eq!(state.retention_error_streak(), 0);
+    assert_eq!(state.on_clock_outcome(true, &policy), None);
+    assert_eq!(state.clock_error_streak(), 0);
+    println!(
+        "W4_RETENTION_BACKOFF_INDEPENDENT retention_delays_ms=100,200,400,800,1000 dispatch_reset=false clock_streak_independent=true"
+    );
 }

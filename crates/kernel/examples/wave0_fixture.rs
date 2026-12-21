@@ -2,10 +2,13 @@ use jixia_contracts::{
     AnyEntityId, EntityType, EventId, EventOperation, EventPayload, EventType, OrganizationId,
     PermissionId, PrincipalId, ResourceId, RoleId, SpaceId, TenantId, UuidString,
 };
+use jixia_kernel::audit_retention::{AuditRetentionMaintenance, AuditRetentionOptions};
+use sha2::{Digest, Sha256};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, Connection};
 use std::error::Error;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::str::FromStr;
 
 type OutboxStatusRow = (String, String, i32, bool, String, String, Option<String>);
@@ -850,6 +853,117 @@ async fn run(
             }
             println!("SEEDED_EVENT_ID={}", event_id.to_external());
             println!("SEEDED_ENTITY_ID={}", resource_id.to_external());
+        }
+        ["seed-audit-rows", tenant, count, age_seconds] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let count = count.parse::<i64>()?;
+            let age_seconds = age_seconds.parse::<f64>()?;
+            if !(1..=5000).contains(&count) {
+                return Err("audit row count must be between 1 and 5000".into());
+            }
+            let inserted = sqlx::query(
+                "INSERT INTO core.audit_logs \
+                 (id, tenant_id, occurred_at, action, resource_kind, resource_id, decision, reason_code, correlation_id) \
+                 SELECT uuidv7(), $1, now() - make_interval(secs => $2) + (g * interval '1 microsecond'), \
+                        'wave4.audit.fixture', 'resource', uuidv7(), 'allow', 'authz.allow', uuidv7() \
+                 FROM generate_series(1, $3::bigint) AS g",
+            )
+            .bind(tenant_id.as_uuid())
+            .bind(age_seconds)
+            .bind(count)
+            .execute(&mut *connection)
+            .await?
+            .rows_affected();
+            println!("SEEDED_AUDIT_ROWS={inserted}");
+        }
+        ["audit-retention-state", tenant] => {
+            let tenant_id = TenantId::parse(tenant)?;
+            let (expired, total): (i64, i64) = sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE occurred_at < now() - interval '365 days'), count(*) \
+                 FROM core.audit_logs WHERE tenant_id = $1",
+            )
+            .bind(tenant_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            let (batches, exported, purged, purged_rows): (i64, i64, i64, i64) = sqlx::query_as(
+                "SELECT count(*), \
+                        count(*) FILTER (WHERE status = 'exported'), \
+                        count(*) FILTER (WHERE status = 'purged'), \
+                        coalesce(sum(purged_rows), 0)::bigint \
+                 FROM runtime.audit_archive_batches WHERE tenant_id = $1",
+            )
+            .bind(tenant_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            let summaries: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM core.audit_logs \
+                 WHERE tenant_id = $1 AND action = 'audit.retention.purged' \
+                   AND reason_code = 'maintenance.audit_retention_purged'",
+            )
+            .bind(tenant_id.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+            println!("AUDIT_EXPIRED={expired}");
+            println!("AUDIT_TOTAL={total}");
+            println!("ARCHIVE_BATCHES={batches}");
+            println!("ARCHIVE_EXPORTED={exported}");
+            println!("ARCHIVE_PURGED={purged}");
+            println!("ARCHIVE_PURGED_ROWS={purged_rows}");
+            println!("RETENTION_SUMMARY_ROWS={summaries}");
+        }
+        ["export-audit-batches-only", export_dir, batch_size] => {
+            let parsed_size = batch_size.parse::<u32>()?;
+            let url = std::env::var("MIGRATOR_DATABASE_URL")?;
+            let mut maintenance = AuditRetentionMaintenance::connect(&url).await?;
+            let mut options = AuditRetentionOptions::new(PathBuf::from(export_dir));
+            options.batch_size = parsed_size;
+            let report = maintenance.export_only(&options).await?;
+            maintenance.close().await?;
+            println!("EXPORTED_BATCHES={}", report.exported_batches);
+            println!("EXPORTED_ROWS={}", report.exported_rows);
+        }
+        ["run-migrations"] => {
+            let url = std::env::var("MIGRATOR_DATABASE_URL")?;
+            jixia_kernel::run_migrations(&url).await?;
+            println!("MIGRATIONS_APPLIED=1");
+        }
+        ["sha256-file", path] => {
+            let bytes = std::fs::read(path)?;
+            let digest = Sha256::digest(&bytes);
+            let mut hex = String::with_capacity(digest.len() * 2);
+            for byte in digest {
+                hex.push_str(&format!("{byte:02x}"));
+            }
+            println!("SHA256={hex}");
+        }
+        ["create-superuser-role", role, password] => {
+            if role.is_empty()
+                || !role
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            {
+                return Err("role name must be lowercase alphanumeric or underscore".into());
+            }
+            let escaped = password.replace('\'', "''");
+            let statement = format!("CREATE ROLE {role} LOGIN SUPERUSER PASSWORD '{escaped}'");
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *connection)
+                .await?;
+            println!("ROLE_CREATED={role}");
+        }
+        ["drop-role", role] => {
+            if role.is_empty()
+                || !role
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            {
+                return Err("role name must be lowercase alphanumeric or underscore".into());
+            }
+            let statement = format!("DROP ROLE {role}");
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *connection)
+                .await?;
+            println!("ROLE_DROPPED={role}");
         }
         ["receipt-count", tenant, consumer_name, event_id] => {
             let tenant_id = TenantId::parse(tenant)?;
