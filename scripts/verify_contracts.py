@@ -49,6 +49,64 @@ EXPECTED_ID_SCHEMAS = [
     "audit-log-id", "event-id", "approval-request-id", "agent-run-id",
 ]
 
+PHASE1_EVIDENCE = "docs/plan/phase-1-evidence.md"
+
+PHASE1_EVIDENCE_SECTIONS = [
+    "## Layer A: Phase 0 Completeness Gate",
+    "### A1. Specification and ADRs",
+    "### A2. Database Contract",
+    "### A3. Rust Contracts and Typestates",
+    "### A4. OpenAPI, Schemas and Three-Way Differential",
+    "### A5. Guardrails, Language and CI",
+    "## Layer B: Phase 1 Runnable Acceptance Gate",
+    "### B1. Runtime and Tenancy",
+    "### B2. Authorization Behavior",
+    "### B3. Audit, Outbox and Resources",
+    "### B4. API Contract and Client Parity",
+    "### B5. Evidence and CI",
+    "## Verification Commands",
+    "## Load Benchmark Evidence",
+    "## PBT and Differential Evidence",
+    "## Deadlock Evidence",
+    "## CI Jobs",
+]
+
+PHASE1_EVIDENCE_COMMANDS = [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo deny check bans licenses",
+    "PROPTEST_CASES=1000 cargo test --workspace -- --nocapture",
+    "pnpm install --frozen-lockfile",
+    "pnpm --filter @jixia/api-client run gen",
+    "git diff --exit-code packages/api-client/src/generated",
+    "pnpm --filter @jixia/api-client run typecheck",
+    "pnpm --filter @jixia/api-client run test:differential",
+    "pnpm --filter @jixia/api-client run test:live-differential",
+    "python scripts/verify_contracts.py",
+    "python scripts/test_verify_contracts.py",
+    "cargo run --release -p jixia-server --example load_bench --",
+]
+
+PHASE1_EVIDENCE_RESULTS = [
+    "ALL RLS CHECKS PASSED",
+    "ALL RLS MUTATION GATE CHECKS PASSED",
+    "ALL CONTRACT GUARDRAILS PASSED",
+    "NEGATIVE_GUARDRAIL_SUITE_OK",
+    "LIVE_THREE_WAY_DIFFERENTIAL_OK",
+    "THREE_WAY_DIFFERENTIAL_OK",
+    "W4_HARDENING_COLD_START_OK",
+    "W4_HARDENING_CONCURRENCY_OK",
+    "EXPLAIN_PR2_SUMMARY_TOTAL",
+    "MIGRATION_BASELINE_DIFF_ZERO",
+    "seed=0x004a_4958_4941",
+    "cases=1000",
+    "rust-contracts-and-deny",
+    "postgres19-rls-verify",
+    "openapi-ts-zod-parity",
+    "spec-static-guardrails",
+    "wave0-runtime-integration",
+]
+
 EXPECTED_CORE_DOCS = [
     "docs/foundation-spec-v1.md",
     "docs/product/mvp-scope.md",
@@ -70,6 +128,7 @@ EXPECTED_CORE_DOCS = [
     "docs/plan/phase-1-task-breakdown.md",
     "docs/plan/acceptance-criteria.md",
     "docs/engineering/ai-agent-guidelines.md",
+    PHASE1_EVIDENCE,
 ]
 ADR_FILES = [
     "docs/decisions/README.md",
@@ -427,6 +486,25 @@ def check_core_schema(failures: list[str]) -> None:
                 failures.append("verify-rls.sql missing omitted-id DEFAULT uuidv7() INSERT probe")
             if "ILIKE '%gen_random_uuid%'" not in verify_text:
                 failures.append("verify-rls.sql missing catalog guard against gen_random_uuid()")
+
+
+def check_phase1_evidence(failures: list[str]) -> None:
+    path = ROOT / PHASE1_EVIDENCE
+    if not path.is_file():
+        failures.append(f"missing Phase 1 evidence report: {PHASE1_EVIDENCE}")
+        return
+    text = path.read_text(encoding="utf-8")
+    if has_cjk(text):
+        failures.append(f"{PHASE1_EVIDENCE} must contain only English text (CJK characters found)")
+    for section in PHASE1_EVIDENCE_SECTIONS:
+        if section not in text:
+            failures.append(f"{PHASE1_EVIDENCE} missing required section: {section}")
+    for command in PHASE1_EVIDENCE_COMMANDS:
+        if command not in text:
+            failures.append(f"{PHASE1_EVIDENCE} missing required command evidence: {command}")
+    for result in PHASE1_EVIDENCE_RESULTS:
+        if result not in text:
+            failures.append(f"{PHASE1_EVIDENCE} missing required result evidence: {result}")
 
 
 def check_language_and_db_tag(failures: list[str]) -> None:
@@ -2621,6 +2699,7 @@ def main() -> int:
     check_language_and_db_tag(failures)
     link_map = check_markdown_links(failures)
     check_foundation_index(failures, link_map)
+    check_phase1_evidence(failures)
     check_ci(failures)
     check_openapi(failures)
     check_live_differential_coverage(failures)
