@@ -12,6 +12,16 @@ pub type TestResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 static UNIQUE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+const LOG_STREAM_COUNT: usize = 2;
+
+#[derive(Default)]
+struct LogSignalState {
+    closed_streams: usize,
+}
+
+type LogBuffer = Arc<Mutex<Vec<String>>>;
+type LogSignal = Arc<(Mutex<LogSignalState>, Condvar)>;
+
 pub fn unique(prefix: &str) -> String {
     let counter = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
@@ -152,15 +162,15 @@ pub fn post_json(
 pub struct RunningServer {
     child: Child,
     pub addr: SocketAddr,
-    logs: Arc<Mutex<Vec<String>>>,
-    log_signal: Arc<(Mutex<()>, Condvar)>,
+    logs: LogBuffer,
+    log_signal: LogSignal,
     readers: Vec<JoinHandle<()>>,
 }
 
 fn spawn_reader<R: Read + Send + 'static>(
     reader: R,
-    logs: Arc<Mutex<Vec<String>>>,
-    log_signal: Arc<(Mutex<()>, Condvar)>,
+    logs: LogBuffer,
+    log_signal: LogSignal,
     notify: mpsc::Sender<()>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
@@ -177,6 +187,13 @@ fn spawn_reader<R: Read + Send + 'static>(
             condvar.notify_all();
             let _ = notify.send(());
         }
+        let (lock, condvar) = &*log_signal;
+        let mut state = match lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.closed_streams += 1;
+        condvar.notify_all();
     })
 }
 
@@ -220,8 +237,8 @@ pub fn spawn_server(
     let mut child = command.spawn()?;
     let stdout = child.stdout.take().ok_or("missing server stdout pipe")?;
     let stderr = child.stderr.take().ok_or("missing server stderr pipe")?;
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let log_signal = Arc::new((Mutex::new(()), Condvar::new()));
+    let logs: LogBuffer = Arc::new(Mutex::new(Vec::new()));
+    let log_signal: LogSignal = Arc::new((Mutex::new(LogSignalState::default()), Condvar::new()));
     let (notify, receiver) = mpsc::channel();
     let readers = vec![
         spawn_reader(
@@ -277,6 +294,54 @@ impl Drop for RunningServer {
     }
 }
 
+fn wait_for_matching_log_line<F>(
+    logs: &LogBuffer,
+    log_signal: &LogSignal,
+    predicate: F,
+    timeout: Duration,
+) -> TestResult<String>
+where
+    F: Fn(&str) -> bool,
+{
+    let deadline = Instant::now() + timeout;
+    let (lock, condvar) = &**log_signal;
+    let mut signal = lock
+        .lock()
+        .map_err(|poisoned| format!("log signal lock poisoned: {poisoned}"))?;
+    loop {
+        {
+            let collected = logs
+                .lock()
+                .map_err(|poisoned| format!("log buffer lock poisoned: {poisoned}"))?;
+            if let Some(line) = collected.iter().find(|line| predicate(line)) {
+                return Ok(line.clone());
+            }
+            if signal.closed_streams >= LOG_STREAM_COUNT {
+                return Err(format!(
+                    "server log streams closed at EOF before a matching line appeared; logs:\n{}",
+                    collected.join("\n")
+                )
+                .into());
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            let collected = logs
+                .lock()
+                .map_err(|poisoned| format!("log buffer lock poisoned: {poisoned}"))?;
+            return Err(format!(
+                "timed out waiting for server log line; logs:\n{}",
+                collected.join("\n")
+            )
+            .into());
+        }
+        let (new_signal, _) = condvar
+            .wait_timeout(signal, deadline.saturating_duration_since(now))
+            .map_err(|poisoned| format!("log signal wait poisoned: {poisoned}"))?;
+        signal = new_signal;
+    }
+}
+
 pub struct GracefulStop {
     pub logs: String,
     pub success: bool,
@@ -295,38 +360,7 @@ impl RunningServer {
     where
         F: Fn(&str) -> bool,
     {
-        let deadline = Instant::now() + timeout;
-        let (lock, condvar) = &*self.log_signal;
-        let mut guard = lock
-            .lock()
-            .map_err(|poisoned| format!("log signal lock poisoned: {poisoned}"))?;
-        loop {
-            {
-                let collected = self
-                    .logs
-                    .lock()
-                    .map_err(|poisoned| format!("log buffer lock poisoned: {poisoned}"))?;
-                if let Some(line) = collected.iter().find(|line| predicate(line)) {
-                    return Ok(line.clone());
-                }
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                let collected = self
-                    .logs
-                    .lock()
-                    .map_err(|poisoned| format!("log buffer lock poisoned: {poisoned}"))?;
-                return Err(format!(
-                    "timed out waiting for server log line; logs:\n{}",
-                    collected.join("\n")
-                )
-                .into());
-            }
-            let (new_guard, _) = condvar
-                .wait_timeout(guard, deadline.saturating_duration_since(now))
-                .map_err(|poisoned| format!("log signal wait poisoned: {poisoned}"))?;
-            guard = new_guard;
-        }
+        wait_for_matching_log_line(&self.logs, &self.log_signal, predicate, timeout)
     }
 
     #[cfg(unix)]
@@ -412,7 +446,122 @@ impl RunningServer {
 
 #[cfg(test)]
 mod tests {
-    use super::{unique_slug, unique_slug_with};
+    use super::{
+        spawn_reader, unique_slug, unique_slug_with, wait_for_matching_log_line, LogBuffer,
+        LogSignal, LogSignalState,
+    };
+    use std::io::Cursor;
+    use std::sync::{mpsc, Arc, Condvar, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    fn spawn_cursor_readers(
+        stdout: &[u8],
+        stderr: &[u8],
+    ) -> (LogBuffer, LogSignal, Vec<JoinHandle<()>>) {
+        let logs: LogBuffer = Arc::new(Mutex::new(Vec::new()));
+        let log_signal: LogSignal =
+            Arc::new((Mutex::new(LogSignalState::default()), Condvar::new()));
+        let (notify, _receiver) = mpsc::channel();
+        let readers = vec![
+            spawn_reader(
+                Cursor::new(stdout.to_vec()),
+                Arc::clone(&logs),
+                Arc::clone(&log_signal),
+                notify.clone(),
+            ),
+            spawn_reader(
+                Cursor::new(stderr.to_vec()),
+                Arc::clone(&logs),
+                log_signal.clone(),
+                notify,
+            ),
+        ];
+        (logs, log_signal, readers)
+    }
+
+    fn join_readers(readers: Vec<JoinHandle<()>>) {
+        for reader in readers {
+            let _ = reader.join();
+        }
+    }
+
+    #[test]
+    fn wait_for_log_line_fails_fast_at_eof_without_match() {
+        let (logs, log_signal, readers) = spawn_cursor_readers(b"", b"");
+        let started = Instant::now();
+        let result = wait_for_matching_log_line(
+            &logs,
+            &log_signal,
+            |line| line.contains("never emitted"),
+            Duration::from_secs(15),
+        );
+        let elapsed = started.elapsed();
+        join_readers(readers);
+        match result {
+            Ok(line) => panic!("wait unexpectedly matched {line:?} at EOF"),
+            Err(error) => {
+                let message = error.to_string();
+                assert!(
+                    message.contains("closed") && message.contains("EOF"),
+                    "EOF error must identify the closed streams: {message}"
+                );
+            }
+        }
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "EOF must fail fast, waited {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wait_for_log_line_returns_line_observed_before_eof() {
+        let (logs, log_signal, readers) = spawn_cursor_readers(b"target line\n", b"");
+        let result = wait_for_matching_log_line(
+            &logs,
+            &log_signal,
+            |line| line == "target line",
+            Duration::from_secs(15),
+        );
+        join_readers(readers);
+        match result {
+            Ok(line) => assert_eq!(line, "target line"),
+            Err(error) => panic!("line observed before EOF must be returned: {error}"),
+        }
+    }
+
+    #[test]
+    fn wait_for_log_line_fails_fast_after_partial_output_at_eof() {
+        let (logs, log_signal, readers) =
+            spawn_cursor_readers(b"partial output without newline", b"");
+        let started = Instant::now();
+        let result = wait_for_matching_log_line(
+            &logs,
+            &log_signal,
+            |line| line == "target line",
+            Duration::from_secs(15),
+        );
+        let elapsed = started.elapsed();
+        join_readers(readers);
+        match result {
+            Ok(line) => panic!("wait unexpectedly matched {line:?} after partial output"),
+            Err(error) => {
+                let message = error.to_string();
+                assert!(
+                    message.contains("closed") && message.contains("EOF"),
+                    "EOF error must identify the closed streams: {message}"
+                );
+                assert!(
+                    message.contains("partial output without newline"),
+                    "EOF error must include collected partial output: {message}"
+                );
+            }
+        }
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "EOF after partial output must fail fast, waited {elapsed:?}"
+        );
+    }
 
     fn assert_valid_slug(slug: &str) {
         assert!(!slug.is_empty(), "slug must not be empty");
