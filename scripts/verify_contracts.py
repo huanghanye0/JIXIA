@@ -2422,6 +2422,158 @@ def walk_toml_dependencies(node, path_desc: str, failures: list[str]) -> None:
                 walk_toml_dependencies(target_table, f"{path_desc} target.{target_name}", failures)
 
 
+SERVER_SQLX_FAILURE = (
+    "apps/server production source must not reference the test-only "
+    "jixia_kernel::sqlx re-export"
+)
+
+RUST_CHAR_LITERAL_PATTERN = re.compile(
+    r"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]{1,6}\}|.)|[^'\\\n])'"
+)
+RUST_RAW_STRING_START = re.compile(r'r(#*)"')
+
+
+def strip_rust_comments(text: str) -> str:
+    """Replace Rust comments with spaces while preserving literals."""
+    output: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        character = text[index]
+        following = text[index + 1] if index + 1 < length else ""
+        if character == "/" and following == "/":
+            index += 2
+            while index < length and text[index] != "\n":
+                index += 1
+            output.append(" ")
+            continue
+        if character == "/" and following == "*":
+            depth = 1
+            index += 2
+            while index < length and depth > 0:
+                if text.startswith("/*", index):
+                    depth += 1
+                    index += 2
+                elif text.startswith("*/", index):
+                    depth -= 1
+                    index += 2
+                else:
+                    index += 1
+            output.append(" ")
+            continue
+        if character == "r":
+            raw_match = RUST_RAW_STRING_START.match(text, index)
+            if raw_match is not None:
+                terminator = '"' + raw_match.group(1)
+                body_start = index + raw_match.end()
+                terminator_index = text.find(terminator, body_start)
+                if terminator_index == -1:
+                    index = length
+                else:
+                    index = terminator_index + len(terminator)
+                output.append(" ")
+                continue
+        if character == '"':
+            end = index + 1
+            while end < length:
+                if text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == '"':
+                    end += 1
+                    break
+                end += 1
+            output.append(text[index:end])
+            index = end
+            continue
+        if character == "'":
+            literal = RUST_CHAR_LITERAL_PATTERN.match(text, index)
+            if literal is not None:
+                output.append(text[index:literal.end()])
+                index = literal.end()
+                continue
+        output.append(character)
+        index += 1
+    return "".join(output)
+
+
+def parse_use_tree(
+    tokens: list[str], position: int, prefix: list[str]
+) -> tuple[list[list[str]], int]:
+    paths: list[list[str]] = []
+    current = list(prefix)
+    while position < len(tokens):
+        token = tokens[position]
+        if token in (",", "}"):
+            if current != prefix:
+                paths.append(current)
+            return paths, position
+        if token == "::":
+            position += 1
+            continue
+        if token == "as":
+            position += 2
+            paths.append(current)
+            return paths, position
+        if token == "self":
+            position += 1
+            if position < len(tokens) and tokens[position] == "as":
+                position += 2
+            paths.append(current)
+            return paths, position
+        if token == "*":
+            position += 1
+            paths.append(current + ["*"])
+            return paths, position
+        if token == "{":
+            position += 1
+            while position < len(tokens) and tokens[position] != "}":
+                child_paths, new_position = parse_use_tree(tokens, position, current)
+                paths.extend(child_paths)
+                if new_position == position:
+                    break
+                position = new_position
+                if position < len(tokens) and tokens[position] == ",":
+                    position += 1
+            if position < len(tokens) and tokens[position] == "}":
+                position += 1
+            return paths, position
+        current.append(token)
+        position += 1
+    if current != prefix:
+        paths.append(current)
+    return paths, position
+
+
+def use_tree_imports_kernel_sqlx(statement: str) -> bool:
+    tokens = re.findall(
+        r"r#[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*|\*|::|\{|\}|,", statement
+    )
+    paths, _ = parse_use_tree(tokens, 0, [])
+    return any(
+        len(path) >= 2
+        and path[0] == "jixia_kernel"
+        and path[1].removeprefix("r#") in {"sqlx", "*"}
+        for path in paths
+    )
+
+
+def server_source_references_kernel_sqlx(text: str) -> bool:
+    code = strip_rust_comments(text)
+    if re.search(r"\bjixia_kernel\s*::\s*(?:r#)?sqlx\b", code):
+        return True
+    return any(
+        use_tree_imports_kernel_sqlx(match.group(1))
+        for match in re.finditer(r"\buse\b([^;]*);", code, re.DOTALL)
+    )
+
+
+def check_server_sqlx_guard(failures: list[str]) -> None:
+    for path in sorted((ROOT / "apps/server/src").rglob("*.rs")):
+        if server_source_references_kernel_sqlx(path.read_text(encoding="utf-8")):
+            failures.append(f"{SERVER_SQLX_FAILURE}: {rel(path)}")
+
+
 def check_rust_and_deps(failures: list[str]) -> None:
     cargo_files = (
         [ROOT / "Cargo.toml"]
@@ -2704,6 +2856,7 @@ def main() -> int:
     check_openapi(failures)
     check_live_differential_coverage(failures)
     check_schemas_and_fixtures(failures)
+    check_server_sqlx_guard(failures)
     check_rust_and_deps(failures)
     check_prefixes_and_ids(failures)
     check_api_client(failures)

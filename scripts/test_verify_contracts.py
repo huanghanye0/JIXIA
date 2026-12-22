@@ -25,6 +25,12 @@ MIGRATION_0005 = Path("migrations/0005_wave4_audit_retention.sql")
 LIVE_DIFFERENTIAL = Path("packages/api-client/scripts/live_differential.ts")
 OPENAPI_CONTRACT = Path("contracts/openapi/v1/core-api.yaml")
 PHASE1_EVIDENCE = Path("docs/plan/phase-1-evidence.md")
+SERVER_SOURCE = Path("apps/server/src/lib.rs")
+SERVER_TEST_SOURCE = Path("apps/server/tests/support_sqlx_reference.rs")
+SERVER_SQLX_FAILURE = (
+    "apps/server production source must not reference the test-only "
+    "jixia_kernel::sqlx re-export"
+)
 SKIP_NAMES = {
     ".git",
     "node_modules",
@@ -534,6 +540,115 @@ EVIDENCE_CASES: list[
 ]
 
 
+SERVER_SQLX_REJECT_CASES: list[tuple[str, str]] = [
+    (
+        "server_sqlx_direct_use",
+        "\nuse jixia_kernel::sqlx;\n",
+    ),
+    (
+        "server_sqlx_path_reference",
+        "\nfn kernel_sqlx_probe(pool: jixia_kernel::sqlx::PgPool) -> jixia_kernel::sqlx::PgPool {\n"
+        "    pool\n"
+        "}\n",
+    ),
+    (
+        "server_sqlx_grouped_use",
+        "\nuse jixia_kernel::{sqlx, AuthService};\n",
+    ),
+    (
+        "server_sqlx_raw_identifier_use",
+        "\nuse jixia_kernel::r#sqlx;\n",
+    ),
+    (
+        "server_sqlx_multiline_nested_use",
+        "\nuse jixia_kernel::{\n"
+        "    sqlx::{\n"
+        "        postgres::PgPoolOptions,\n"
+        "        PgPool,\n"
+        "    },\n"
+        "    AuthService,\n"
+        "};\n",
+    ),
+]
+
+SERVER_SQLX_ALLOW_CASES: list[tuple[str, Path, str]] = [
+    (
+        "server_sqlx_comment_only",
+        SERVER_SOURCE,
+        "\n// use jixia_kernel::sqlx;\n"
+        "/* use jixia_kernel::{sqlx, AuthService}; */\n",
+    ),
+    (
+        "server_sqlx_test_source",
+        SERVER_TEST_SOURCE,
+        "use jixia_kernel::sqlx;\n",
+    ),
+]
+
+
+def check_server_sqlx_guard_cases(failures: list[str]) -> None:
+    for name, addition in SERVER_SQLX_REJECT_CASES:
+        with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
+            snapshot = copy_snapshot(Path(temp))
+            target = snapshot / SERVER_SOURCE
+            original = target.read_text(encoding="utf-8")
+            target.write_text(original + addition, encoding="utf-8")
+            result = run_guardrails(snapshot)
+            combined = result.stdout + result.stderr
+            if result.returncode == 0:
+                failures.append(
+                    f"{name}: guardrails accepted a production jixia_kernel::sqlx reference "
+                    "(rc=0, ALL CONTRACT GUARDRAILS PASSED)"
+                )
+                continue
+            if "Traceback" in combined or "AttributeError" in combined:
+                failures.append(
+                    f"{name}: guardrails crashed instead of recording a controlled failure"
+                )
+                continue
+            if "CONTRACT GUARDRAILS FAILED" not in result.stdout:
+                failures.append(
+                    f"{name}: guardrails failed without CONTRACT GUARDRAILS FAILED output "
+                    f"(rc={result.returncode})"
+                )
+                continue
+            if SERVER_SQLX_FAILURE not in result.stdout:
+                failures.append(
+                    f"{name}: expected failure text {SERVER_SQLX_FAILURE!r} not reported"
+                )
+                continue
+            print(f"NEGATIVE_SERVER_SQLX_REJECTED case={name} rc={result.returncode}")
+
+    for name, relative_path, contents in SERVER_SQLX_ALLOW_CASES:
+        with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
+            snapshot = copy_snapshot(Path(temp))
+            target = snapshot / relative_path
+            if relative_path == SERVER_SOURCE:
+                original = target.read_text(encoding="utf-8")
+                target.write_text(original + contents, encoding="utf-8")
+            else:
+                target.write_text(contents, encoding="utf-8")
+            result = run_guardrails(snapshot)
+            combined = result.stdout + result.stderr
+            if result.returncode != 0:
+                failures.append(
+                    f"{name}: guardrails rejected an allowed source "
+                    f"(rc={result.returncode}): {result.stdout[-500:]}{result.stderr[-500:]}"
+                )
+                continue
+            if "ALL CONTRACT GUARDRAILS PASSED" not in result.stdout:
+                failures.append(
+                    f"{name}: guardrails did not report success for an allowed source"
+                )
+                continue
+            if "Traceback" in combined or "AttributeError" in combined:
+                failures.append(
+                    f"{name}: guardrails crashed while accepting an allowed source"
+                )
+                continue
+            print(f"NEGATIVE_SERVER_SQLX_ALLOWED case={name} rc=0")
+
+
 def check_evidence_negative_cases(failures: list[str]) -> None:
     for name, relative_path, mutate, expected in EVIDENCE_CASES:
         with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
@@ -909,6 +1024,7 @@ def main() -> int:
     check_wave2_domain_boundaries(failures)
     check_domain_events_boundaries(failures)
     check_legacy_guard_negative_cases(failures)
+    check_server_sqlx_guard_cases(failures)
     check_evidence_negative_cases(failures)
     check_wave3_contract_negative_cases(failures)
     for name, mutate in CASES:
@@ -937,6 +1053,8 @@ def main() -> int:
         + 9
         + 4
         + 5
+        + len(SERVER_SQLX_REJECT_CASES)
+        + len(SERVER_SQLX_ALLOW_CASES)
     )
     print(f"NEGATIVE_GUARDRAIL_SUITE_OK cases={total_cases} baseline=valid")
     return 0
