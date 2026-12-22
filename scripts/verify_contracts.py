@@ -2434,7 +2434,7 @@ RUST_RAW_STRING_START = re.compile(r'r(#*)"')
 
 
 def strip_rust_comments(text: str) -> str:
-    """Replace Rust comments with spaces while preserving literals."""
+    """Replace Rust comments and string literals with spaces while preserving code structure."""
     output: list[str] = []
     index = 0
     length = len(text)
@@ -2465,7 +2465,7 @@ def strip_rust_comments(text: str) -> str:
             raw_match = RUST_RAW_STRING_START.match(text, index)
             if raw_match is not None:
                 terminator = '"' + raw_match.group(1)
-                body_start = index + raw_match.end()
+                body_start = raw_match.end()
                 terminator_index = text.find(terminator, body_start)
                 if terminator_index == -1:
                     index = length
@@ -2483,7 +2483,7 @@ def strip_rust_comments(text: str) -> str:
                     end += 1
                     break
                 end += 1
-            output.append(text[index:end])
+            output.append(" ")
             index = end
             continue
         if character == "'":
@@ -2552,7 +2552,7 @@ def use_tree_imports_kernel_sqlx(statement: str) -> bool:
     paths, _ = parse_use_tree(tokens, 0, [])
     return any(
         len(path) >= 2
-        and path[0] == "jixia_kernel"
+        and path[0].removeprefix("r#") == "jixia_kernel"
         and path[1].removeprefix("r#") in {"sqlx", "*"}
         for path in paths
     )
@@ -2564,7 +2564,7 @@ def server_source_references_kernel_sqlx(text: str) -> bool:
         return True
     return any(
         use_tree_imports_kernel_sqlx(match.group(1))
-        for match in re.finditer(r"\buse\b([^;]*);", code, re.DOTALL)
+        for match in re.finditer(r"(?<!r#)\buse\b(?!\s*<)([^;]*);", code, re.DOTALL)
     )
 
 

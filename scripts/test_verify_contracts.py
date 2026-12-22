@@ -569,6 +569,47 @@ SERVER_SQLX_REJECT_CASES: list[tuple[str, str]] = [
         "    AuthService,\n"
         "};\n",
     ),
+    (
+        "server_sqlx_raw_string_offset_use",
+        "\nconst SQL: &str = r#\"SELECT 1\"#;\n"
+        "use jixia_kernel::sqlx;\n",
+    ),
+    (
+        "server_sqlx_raw_string_comment_token_use",
+        "\nconst SQL: &str = r#\"/*\"#;\n"
+        "use jixia_kernel::sqlx;\n",
+    ),
+    (
+        "server_sqlx_raw_identifier_grouped_use",
+        "\nuse r#jixia_kernel::{AuthService, sqlx};\n",
+    ),
+    (
+        "server_sqlx_raw_identifier_grouped_raw_use",
+        "\nuse r#jixia_kernel::{AuthService, r#sqlx};\n",
+    ),
+    (
+        "server_sqlx_raw_identifier_glob_use",
+        "\nuse r#jixia_kernel::*;\n",
+    ),
+    (
+        "server_sqlx_doc_string_before_grouped_use",
+        "\n#[doc = \"use bearer auth\"]\n"
+        "use jixia_kernel::{AuthService, sqlx};\n",
+    ),
+    (
+        "server_sqlx_function_string_before_grouped_use",
+        "\nfn hint() -> &'static str { \"use bearer auth\" }\n"
+        "use jixia_kernel::{AuthService, sqlx};\n",
+    ),
+    (
+        "server_sqlx_raw_identifier_keyword_before_use",
+        "\nfn r#use() {}\nuse jixia_kernel::sqlx;\n",
+    ),
+    (
+        "server_sqlx_precise_capture_before_grouped_use",
+        "\nfn capture<'a, T>(value: &'a T) -> impl Sized + use<'a, T> { value }\n"
+        "use jixia_kernel::{AuthService, sqlx};\n",
+    ),
 ]
 
 SERVER_SQLX_ALLOW_CASES: list[tuple[str, Path, str]] = [
@@ -582,6 +623,11 @@ SERVER_SQLX_ALLOW_CASES: list[tuple[str, Path, str]] = [
         "server_sqlx_test_source",
         SERVER_TEST_SOURCE,
         "use jixia_kernel::sqlx;\n",
+    ),
+    (
+        "server_sqlx_ordinary_string_only",
+        SERVER_SOURCE,
+        "\nconst SERVER_SQLX_LITERAL: &str = \"jixia_kernel::sqlx\";\n",
     ),
 ]
 
