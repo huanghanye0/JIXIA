@@ -41,4 +41,7 @@ pub use repositories::{
     insert_space, lookup_tenant_by_id, lookup_tenant_by_slug, visible_row_counts, NewSpace,
     VisibleRowCounts, CORE_TABLES, RUNTIME_TABLES,
 };
+/// Re-exported so server-boundary tests and benchmark examples can execute
+/// PostgreSQL diagnostics while production server sources remain SQLx-free.
+pub use sqlx;
 pub use tenant_tx::{tenant_config_value, PgSystemTenantTx, PgTenantTx};

@@ -24,6 +24,7 @@ MIGRATION_0004 = Path("migrations/0004_wave3_outbox_dispatch.sql")
 MIGRATION_0005 = Path("migrations/0005_wave4_audit_retention.sql")
 LIVE_DIFFERENTIAL = Path("packages/api-client/scripts/live_differential.ts")
 OPENAPI_CONTRACT = Path("contracts/openapi/v1/core-api.yaml")
+PHASE1_EVIDENCE = Path("docs/plan/phase-1-evidence.md")
 SKIP_NAMES = {
     ".git",
     "node_modules",
@@ -485,6 +486,98 @@ CASES_0005: list[tuple[str, Callable[[str], str]]] = [
 ]
 
 
+EVIDENCE_CASES: list[
+    tuple[str, Path, Callable[[str], str] | None, str]
+] = [
+    (
+        "wave4_evidence_missing_file",
+        PHASE1_EVIDENCE,
+        None,
+        "missing Phase 1 evidence report",
+    ),
+    (
+        "wave4_evidence_cjk_text",
+        PHASE1_EVIDENCE,
+        lambda text: text + "\n\u4e2d\u6587\n",
+        "must contain only English text",
+    ),
+    (
+        "wave4_evidence_missing_layer_b_section",
+        PHASE1_EVIDENCE,
+        remove_line("### B3. Audit, Outbox and Resources"),
+        "missing required section",
+    ),
+    (
+        "wave4_evidence_missing_load_bench_section",
+        PHASE1_EVIDENCE,
+        remove_line("## Load Benchmark Evidence"),
+        "missing required section",
+    ),
+    (
+        "wave4_evidence_missing_command_anchor",
+        PHASE1_EVIDENCE,
+        lambda text: text.replace(
+            "python scripts/test_verify_contracts.py",
+            "python scripts/test_other.py",
+        ),
+        "missing required command evidence",
+    ),
+    (
+        "wave4_evidence_missing_result_anchor",
+        PHASE1_EVIDENCE,
+        lambda text: text.replace(
+            "ALL RLS CHECKS PASSED",
+            "RLS CHECKS RECORDED",
+        ),
+        "missing required result evidence",
+    ),
+]
+
+
+def check_evidence_negative_cases(failures: list[str]) -> None:
+    for name, relative_path, mutate, expected in EVIDENCE_CASES:
+        with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
+            snapshot = copy_snapshot(Path(temp))
+            target = snapshot / relative_path
+            if mutate is None:
+                target.unlink()
+            else:
+                original = target.read_text(encoding="utf-8")
+                try:
+                    mutated = mutate(original)
+                except AssertionError as error:
+                    failures.append(f"{name}: mutation setup failed: {error}")
+                    continue
+                if mutated == original:
+                    failures.append(f"{name}: mutation did not change {relative_path}")
+                    continue
+                target.write_text(mutated, encoding="utf-8")
+            result = run_guardrails(snapshot)
+            combined = result.stdout + result.stderr
+            if result.returncode == 0:
+                failures.append(
+                    f"{name}: guardrails accepted a forbidden mutation (rc=0, ALL CONTRACT GUARDRAILS PASSED)"
+                )
+                continue
+            if "Traceback" in combined or "AttributeError" in combined:
+                failures.append(
+                    f"{name}: guardrails crashed instead of recording a controlled failure"
+                )
+                continue
+            if "CONTRACT GUARDRAILS FAILED" not in result.stdout:
+                failures.append(
+                    f"{name}: guardrails failed without CONTRACT GUARDRAILS FAILED output "
+                    f"(rc={result.returncode})"
+                )
+                continue
+            if expected not in result.stdout:
+                failures.append(
+                    f"{name}: expected failure text {expected!r} not reported"
+                )
+                continue
+            print(f"NEGATIVE_EVIDENCE_REJECTED case={name} rc={result.returncode}")
+
+
 WAVE3_CASES: list[tuple[str, Path, Callable[[str], str]]] = [
     (
         "wave3_remove_healthz_probe",
@@ -816,6 +909,7 @@ def main() -> int:
     check_wave2_domain_boundaries(failures)
     check_domain_events_boundaries(failures)
     check_legacy_guard_negative_cases(failures)
+    check_evidence_negative_cases(failures)
     check_wave3_contract_negative_cases(failures)
     for name, mutate in CASES:
         check_negative_case(name, mutate, failures)
@@ -835,6 +929,7 @@ def main() -> int:
         + len(CASES_0003)
         + len(CASES_0004)
         + len(CASES_0005)
+        + len(EVIDENCE_CASES)
         + len(WAVE3_CASES)
         + 1
         + 3

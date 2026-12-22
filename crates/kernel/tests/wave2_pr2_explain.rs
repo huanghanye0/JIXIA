@@ -6,6 +6,28 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::error::Error;
 
+fn parse_execution_time_ms(plan: &str) -> Option<f64> {
+    plan.lines().find_map(|line| {
+        let value = line.strip_prefix("Execution Time: ")?.strip_suffix(" ms")?;
+        let parsed = value.trim().parse::<f64>().ok()?;
+        parsed.is_finite().then_some(parsed)
+    })
+}
+
+fn median_execution_ms(samples: &[f64]) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|left, right| left.total_cmp(right));
+    let length = sorted.len();
+    if length % 2 == 1 {
+        Some(sorted[length / 2])
+    } else {
+        Some((sorted[length / 2 - 1] + sorted[length / 2]) / 2.0)
+    }
+}
+
 struct Seed {
     tenant_id: TenantId,
     human_id: PrincipalId,
@@ -443,77 +465,111 @@ fn wave2_pr2_explain_tenant_prefix_indexes_and_batch_prefetch() {
                 "space_policies_tenant_space_capability_idx",
             ),
         ];
+        let max_execution_ms = 50.0_f64;
+        let sample_runs = 3usize;
+        let case_count = cases.len();
+        let mut highest_median_ms = 0.0_f64;
         for (name, query, table, expected_index) in cases {
             let explain_sql = format!("EXPLAIN (ANALYZE, BUFFERS) {query}");
-            let plan_rows: Vec<String> = match name {
-                "batch_delegation_grants" => {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql))
-                        .bind(tenant)
-                        .bind(agent)
-                        .fetch_all(&mut *tx)
-                        .await?
+            let mut samples = Vec::with_capacity(sample_runs);
+            for sample_index in 0..sample_runs {
+                let plan_rows: Vec<String> = match name {
+                    "batch_delegation_grants" => {
+                        sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql.clone()))
+                            .bind(tenant)
+                            .bind(agent)
+                            .fetch_all(&mut *tx)
+                            .await?
+                    }
+                    "batch_tenant_admin_flags"
+                    | "batch_organization_memberships"
+                    | "batch_explicit_rbac" => {
+                        sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql.clone()))
+                            .bind(tenant)
+                            .bind(&subjects)
+                            .fetch_all(&mut *tx)
+                            .await?
+                    }
+                    "batch_spaces_chunk" => {
+                        sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql.clone()))
+                            .bind(tenant)
+                            .bind(&grants)
+                            .fetch_all(&mut *tx)
+                            .await?
+                    }
+                    "batch_space_memberships_chunk" => {
+                        sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql.clone()))
+                            .bind(tenant)
+                            .bind(&grants)
+                            .bind(&subjects)
+                            .fetch_all(&mut *tx)
+                            .await?
+                    }
+                    "batch_space_policies_chunk" => {
+                        sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql.clone()))
+                            .bind(tenant)
+                            .bind(&grants)
+                            .bind("role.definition.read")
+                            .bind(human)
+                            .bind("human")
+                            .fetch_all(&mut *tx)
+                            .await?
+                    }
+                    _ => {
+                        sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql.clone()))
+                            .bind(tenant)
+                            .bind(cursor)
+                            .fetch_all(&mut *tx)
+                            .await?
+                    }
+                };
+                let plan = plan_rows.join("\n");
+                let execution_ms = parse_execution_time_ms(&plan).ok_or_else(|| {
+                    format!(
+                        "EXPLAIN plan for {name} sample {sample_index} is missing a parseable Execution Time line: {plan}"
+                    )
+                })?;
+                if sample_index == 0 {
+                    println!("EXPLAIN_PR2_TARGET={name}\n{plan}");
                 }
-                "batch_tenant_admin_flags"
-                | "batch_organization_memberships"
-                | "batch_explicit_rbac" => {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql))
-                        .bind(tenant)
-                        .bind(&subjects)
-                        .fetch_all(&mut *tx)
-                        .await?
-                }
-                "batch_spaces_chunk" => {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql))
-                        .bind(tenant)
-                        .bind(&grants)
-                        .fetch_all(&mut *tx)
-                        .await?
-                }
-                "batch_space_memberships_chunk" => {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql))
-                        .bind(tenant)
-                        .bind(&grants)
-                        .bind(&subjects)
-                        .fetch_all(&mut *tx)
-                        .await?
-                }
-                "batch_space_policies_chunk" => {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql))
-                        .bind(tenant)
-                        .bind(&grants)
-                        .bind("role.definition.read")
-                        .bind(human)
-                        .bind("human")
-                        .fetch_all(&mut *tx)
-                        .await?
-                }
-                _ => {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(explain_sql))
-                        .bind(tenant)
-                        .bind(cursor)
-                        .fetch_all(&mut *tx)
-                        .await?
-                }
-            };
-            let plan = plan_rows.join("\n");
-            let timing = plan
-                .lines()
-                .find(|line| line.starts_with("Execution Time:"))
-                .unwrap_or("Execution Time: unknown");
-            println!("EXPLAIN_PR2_TARGET={name} {timing}\n{plan}");
-            assert!(
-                plan.contains(expected_index),
-                "{name} plan did not use {expected_index}: {plan}"
+                assert!(
+                    plan.contains(expected_index),
+                    "{name} sample {sample_index} plan did not use {expected_index}: {plan}"
+                );
+                assert!(
+                    !plan.contains(&format!("Seq Scan on core.{table}")),
+                    "{name} sample {sample_index} plan contains full table seq scan on core.{table}: {plan}"
+                );
+                assert!(
+                    !plan.contains("Seq Scan on core."),
+                    "{name} sample {sample_index} plan contains a full table seq scan: {plan}"
+                );
+                assert!(
+                    execution_ms.is_finite(),
+                    "{name} sample {sample_index} execution time must be finite"
+                );
+                samples.push(execution_ms);
+            }
+            let median_ms = median_execution_ms(&samples).ok_or_else(|| {
+                format!("EXPLAIN plan for {name} produced no execution time samples")
+            })?;
+            let min_ms = samples.iter().copied().fold(f64::INFINITY, f64::min);
+            let max_ms = samples.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            println!(
+                "EXPLAIN_PR2_SUMMARY name={name} execution_ms={median_ms:.3} min_ms={min_ms:.3} max_ms={max_ms:.3} samples={sample_runs} threshold_ms={max_execution_ms:.3} index={expected_index} seq_scan=0 under_threshold={}",
+                median_ms < max_execution_ms
             );
             assert!(
-                !plan.contains(&format!("Seq Scan on core.{table}")),
-                "{name} plan contains full table seq scan on core.{table}: {plan}"
+                median_ms.is_finite() && median_ms < max_execution_ms,
+                "{name} median execution time {median_ms:.3}ms exceeds the anti-degradation ceiling {max_execution_ms:.3}ms"
             );
-            assert!(
-                !plan.contains("Seq Scan on core."),
-                "{name} plan contains a full table seq scan: {plan}"
-            );
+            if median_ms > highest_median_ms {
+                highest_median_ms = median_ms;
+            }
         }
+        println!(
+            "EXPLAIN_PR2_SUMMARY_TOTAL cases={case_count} samples_per_case={sample_runs} max_median_ms={highest_median_ms:.3} threshold_ms={max_execution_ms:.3} all_under_threshold=true"
+        );
         assert_eq!(seed.organization_id.to_external().len(), 40);
         assert_eq!(seed.space_id.to_external().len(), 40);
         let _ = (org, space);
