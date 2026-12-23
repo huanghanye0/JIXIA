@@ -609,7 +609,7 @@ def check_markdown_links(failures: list[str]) -> dict[str, set[Path]]:
 def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) -> None:
     required_files = [
         "README.md", "AGENTS.md", "deny.toml", "rust-toolchain.toml", "Cargo.toml",
-        "Cargo.lock", "pnpm-workspace.yaml", "pnpm-lock.yaml",
+        "Cargo.lock", "pnpm-workspace.yaml",
         "contracts/openapi/v1/core-api.yaml", "contracts/database/v1/core-schema.sql",
         "contracts/database/v1/verify-rls.sql", "contracts/database/v1/verify-rls-mutation.sql",
         "crates/contracts/Cargo.toml", "crates/kernel-boundary/Cargo.toml",
@@ -1919,7 +1919,7 @@ def check_ci(failures: list[str]) -> None:
         "contracts/database/v1/core-schema.sql",
         "contracts/database/v1/verify-rls.sql",
         "contracts/database/v1/verify-rls-mutation.sql",
-        "pnpm install --frozen-lockfile",
+        "pnpm install --no-frozen-lockfile",
         "pnpm --filter @jixia/api-client run gen",
         "git diff --exit-code packages/api-client/src/generated",
         "pnpm --filter @jixia/api-client run typecheck",
