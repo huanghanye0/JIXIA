@@ -87,7 +87,7 @@ database plus a separate fresh baseline database for the catalog differential).
 | `python3 scripts/verify_contracts.py` | Exit 0; `ALL CONTRACT GUARDRAILS PASSED: 17 core tables with FORCE RLS, 48 JSON Schemas strict, OpenAPI 3.1 security whitelist exact, zero CJK, zero broken links, zero chrono, zero forbidden database tags, CI jobs exact, api-client free of UI frameworks.` |
 | `python3 scripts/test_verify_contracts.py` | Exit 0; `NEGATIVE_GUARDRAIL_SUITE_OK cases=155 baseline=valid`; 38 M1 negative cases rejected under `NEGATIVE_M1_REJECTED` |
 | `cargo fmt --all -- --check` | Exit 0, no output |
-| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0; `Finished dev profile ... in 15.43s` |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0; `Finished dev profile` reported successfully |
 | `cargo deny check bans licenses` | Exit 0; `bans ok, licenses ok` |
 | `PROPTEST_CASES=1000 cargo test --workspace -- --nocapture` | Exit 0; 52 test targets passed, 211 tests passed, 0 failed; 40 properties reported `seed=0x004a_4958_4941 (319058102593) cases=1000 iterations=1000`; `MIGRATION_BASELINE_DIFF_ZERO entries=574`; `W4_HARDENING_COLD_START_OK` and `W4_HARDENING_CONCURRENCY_OK` |
 | `git status --short` | Clean worktree after commit |
