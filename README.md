@@ -44,7 +44,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check bans licenses
 PROPTEST_CASES=1000 cargo test --workspace -- --nocapture
-pnpm install --frozen-lockfile
+pnpm install --no-frozen-lockfile
 pnpm --filter @jixia/api-client run gen
 git diff --exit-code packages/api-client/src/generated
 pnpm --filter @jixia/api-client run typecheck

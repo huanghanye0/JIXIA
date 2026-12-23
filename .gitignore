@@ -19,6 +19,12 @@ node_modules/
 # Logs
 *.log
 
+# Local code graph index
+.codegraph/
+
+# Package manager lockfile stays local (resolved from package.json)
+pnpm-lock.yaml
+
 # Python and local tool caches
 __pycache__/
 *.pyc

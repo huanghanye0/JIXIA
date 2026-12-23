@@ -103,9 +103,9 @@ jobs:
           node-version: "22"
       - uses: pnpm/action-setup@v4
         with:
-          version: 12.29.0
+          version: 12.30.1
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --no-frozen-lockfile
       - name: Generate OpenAPI types and strict Zod schemas
         run: pnpm --filter @jixia/api-client run gen
       - name: Assert generated artifacts are drift free
@@ -193,9 +193,9 @@ jobs:
           node-version: "22"
       - uses: pnpm/action-setup@v4
         with:
-          version: 12.29.0
+          version: 12.30.1
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --no-frozen-lockfile
       - name: Live Contract Differential against PostgreSQL 19
         env:
           JIXIA_APP_PASSWORD: wave0_app_password

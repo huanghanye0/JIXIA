@@ -199,7 +199,7 @@ docker exec -i jixia-verify-pg19 psql -U postgres -d jixia_verify -v ON_ERROR_ST
 docker rm -f jixia-verify-pg19
 
 # 4. OpenAPI, TypeScript/Zod generation, zero drift, strict typecheck and three-way differential
-pnpm install --frozen-lockfile
+pnpm install --no-frozen-lockfile
 pnpm --filter @jixia/api-client run gen
 git diff --exit-code packages/api-client/src/generated
 pnpm --filter @jixia/api-client run typecheck
