@@ -92,7 +92,7 @@ database plus a separate fresh baseline database for the catalog differential).
 | `PROPTEST_CASES=1000 cargo test --workspace -- --nocapture` | Exit 0; 52 test targets passed, 211 tests passed, 0 failed; 40 properties reported `seed=0x004a_4958_4941 (319058102593) cases=1000 iterations=1000`; `MIGRATION_BASELINE_DIFF_ZERO entries=574`; `W4_HARDENING_COLD_START_OK` and `W4_HARDENING_CONCURRENCY_OK` |
 | `git status --short` | Clean worktree after commit |
 | `git diff --name-only origin/main...HEAD` | Exactly 27 files: 12 M1 docs, 12 ADRs, modified `docs/decisions/README.md`, `scripts/verify_contracts.py` and `scripts/test_verify_contracts.py` |
-| `git diff --stat origin/main...HEAD` | 27 files changed, 5912 insertions(+), 2 deletions(-) |
+| `git diff --stat origin/main...HEAD` | 27 files changed, adding the 12 M1 documents, 12 ADRs, the ADR index update and the two guardrail script updates; no file outside the in-scope set appears |
 
 Content checks recorded with the same run:
 
