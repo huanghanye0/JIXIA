@@ -77,21 +77,35 @@ runtime behavior is explicitly scoped to M2-00 and later milestones.
 
 ## Verification record
 
-Final verification commands are executed after the last edit on this branch.
-Raw command outputs are included in the delivery report; the summary below
-records the observed results.
+All commands below were executed for real on this branch after the last
+content edit, on the frozen baseline plus the M1 change set. PostgreSQL 19
+integration tests ran against fresh `postgres:19-alpine3.25` containers (main
+database plus a separate fresh baseline database for the catalog differential).
 
 | Command | Observed result |
 |---|---|
-| `python3 scripts/verify_contracts.py` | Pending final run |
-| `python3 scripts/test_verify_contracts.py` | Pending final run |
-| `cargo fmt --all -- --check` | Pending final run |
-| `cargo clippy --workspace --all-targets -- -D warnings` | Pending final run |
-| `cargo deny check bans licenses` | Pending final run |
-| `cargo test --workspace -- --nocapture` | Pending final run |
-| `git status --short` | Pending final run |
-| `git diff --name-only origin/main...HEAD` | Pending final run |
-| `git diff --stat origin/main...HEAD` | Pending final run |
+| `python3 scripts/verify_contracts.py` | Exit 0; `ALL CONTRACT GUARDRAILS PASSED: 17 core tables with FORCE RLS, 48 JSON Schemas strict, OpenAPI 3.1 security whitelist exact, zero CJK, zero broken links, zero chrono, zero forbidden database tags, CI jobs exact, api-client free of UI frameworks.` |
+| `python3 scripts/test_verify_contracts.py` | Exit 0; `NEGATIVE_GUARDRAIL_SUITE_OK cases=155 baseline=valid`; 38 M1 negative cases rejected under `NEGATIVE_M1_REJECTED` |
+| `cargo fmt --all -- --check` | Exit 0, no output |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0; `Finished dev profile ... in 15.43s` |
+| `cargo deny check bans licenses` | Exit 0; `bans ok, licenses ok` |
+| `PROPTEST_CASES=1000 cargo test --workspace -- --nocapture` | Exit 0; 52 test targets passed, 211 tests passed, 0 failed; 40 properties reported `seed=0x004a_4958_4941 (319058102593) cases=1000 iterations=1000`; `MIGRATION_BASELINE_DIFF_ZERO entries=574`; `W4_HARDENING_COLD_START_OK` and `W4_HARDENING_CONCURRENCY_OK` |
+| `git status --short` | Clean worktree after commit |
+| `git diff --name-only origin/main...HEAD` | Exactly 27 files: 12 M1 docs, 12 ADRs, modified `docs/decisions/README.md`, `scripts/verify_contracts.py` and `scripts/test_verify_contracts.py` |
+| `git diff --stat origin/main...HEAD` | 27 files changed, 5912 insertions(+), 2 deletions(-) |
+
+Content checks recorded with the same run:
+
+- 12 files under `docs/phase-2/m1/`; 12 new ADRs `0013` to `0024`.
+- M1-12 DoD rows: 7 domain design + 7 Core integration + 6 data design +
+  5 API and events + 5 engineering quality = 30.
+- M1-06 capability table: 25 distinct three-segment `community.*` rows and a
+  stated count of 25.
+- M1-07 event catalog: 15 two-segment snake_case event types.
+- M1-08 error mapping: 19 business codes to the 10 frozen `ErrorCode` values.
+- M1-01 and M1-10 gap registers: `G-01` to `G-10`, 10 rows each.
+- Zero CJK characters and zero broken Markdown links or anchors repository
+  wide, proven by `scripts/verify_contracts.py`.
 
 ## Residual risks
 
