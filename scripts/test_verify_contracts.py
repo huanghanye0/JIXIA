@@ -1021,6 +1021,26 @@ M1_DOC_PATHS = [
     Path("docs/phase-2/m1/M1-09-test-strategy.md"),
     Path("docs/phase-2/m1/M1-10-architecture-review.md"),
     Path("docs/phase-2/m1/M1-12-acceptance-report.md"),
+    Path("docs/phase-2/m1/audits/M1-01-project-structure-and-domain-audit.md"),
+    Path("docs/phase-2/m1/audits/M1-01-identity-and-principal-audit.md"),
+    Path("docs/phase-2/m1/audits/M1-01-tenant-and-organization-audit.md"),
+    Path("docs/phase-2/m1/audits/M1-01-resource-and-space-audit.md"),
+    Path("docs/phase-2/m1/audits/M1-01-membership-audit.md"),
+    Path("docs/phase-2/m1/audits/M1-01-authorization-audit.md"),
+    Path("docs/phase-2/m1/audits/M1-01-event-outbox-and-audit-log-audit.md"),
+    Path("docs/phase-2/m1/audits/M1-01-database-audit.md"),
+    Path("docs/phase-2/m1/audits/M1-01-api-contract-and-testing-audit.md"),
+    Path("docs/phase-2/m1/audits/M1-01-config-plugin-and-agent-audit.md"),
+    Path("docs/phase-2/m1/gap-analysis/M1-01-integration-gap-analysis.md"),
+    Path("docs/phase-2/m1/gap-analysis/M1-01-remediation-plan.md"),
+]
+
+M1_FINAL_REPORT = Path("docs/phase-2/m1/M1-01-core-implementation-audit.md")
+
+M1_REPORT_LINK_PATHS = [
+    path
+    for path in M1_DOC_PATHS
+    if "audits" in path.parts or "gap-analysis" in path.parts
 ]
 
 M1_ADR_PATHS = [
@@ -1078,8 +1098,20 @@ def check_m1_negative_cases(failures: list[str]) -> None:
             (
                 f"m1_unlinked_doc_{path.stem}",
                 Path("docs/phase-2/m1/README.md"),
-                remove_links_to_document(path.name),
+                remove_links_to_document(
+                    path.relative_to(Path("docs/phase-2/m1")).as_posix()
+                ),
                 f"docs/phase-2/m1/README.md missing link to {path.as_posix()}",
+            )
+        )
+    for path in M1_REPORT_LINK_PATHS:
+        relative_target = path.relative_to(Path("docs/phase-2/m1")).as_posix()
+        cases.append(
+            (
+                f"m1_final_report_unlinked_{path.stem}",
+                M1_FINAL_REPORT,
+                remove_links_to_document(relative_target),
+                f"{M1_FINAL_REPORT.as_posix()} missing link to {path.as_posix()}",
             )
         )
     cases.append(
@@ -1263,6 +1295,7 @@ def main() -> int:
         + len(M1_ADR_PATHS)
         + len(M1_DOC_PATHS)
         + len(M1_DOC_PATHS) - 1
+        + len(M1_REPORT_LINK_PATHS)
         + 1
         + 2
         + 2

@@ -20,6 +20,14 @@ Each item below links to the concrete evidence document and section anchor.
 M1 delivers design and documentation only; implementation evidence for future
 runtime behavior is explicitly scoped to M2-00 and later milestones.
 
+This report is complementary to, not a replacement for, the
+[M1-01 Final Audit Report](M1-01-core-implementation-audit.md#17-m1-01-acceptance-decision).
+The 30 items below are the M1 design Definition of Done; the 29 items of
+`JIXIA-M1-01` section 21 are recorded separately in the
+[M1-01 DoD checklist](M1-01-core-implementation-audit.md#section-21-definition-of-done-checklist).
+Remediation sequencing for the M1-01 findings is in the
+[remediation plan](gap-analysis/M1-01-remediation-plan.md).
+
 ## Domain design items
 
 | ID | Definition of Done | Evidence |
@@ -107,6 +115,18 @@ Content checks recorded with the same run:
 - Zero CJK characters and zero broken Markdown links or anchors repository
   wide, proven by `scripts/verify_contracts.py`.
 
+## M1-01 acceptance cross reference
+
+| Record | Result |
+|---|---|
+| [M1-01 acceptance decision](M1-01-core-implementation-audit.md#17-m1-01-acceptance-decision) | `PASS WITH CONDITIONS`; zero Phase 1 P0 security or tenant-isolation findings |
+| [M1-01 audit volumes](README.md#audit-volume-index) | 10 volumes covering all 17 audit modules |
+| [M1-01 gap analysis](gap-analysis/M1-01-integration-gap-analysis.md) | 17 gap records, `G-01` to `G-10` and `M2-00` P1 to P4 traceability |
+| [M1-01 remediation plan](gap-analysis/M1-01-remediation-plan.md) | Three ordered stages and the `M2-00` entry gate |
+
+The M1 design items above are unaffected: this cross reference adds no new DoD
+item and removes none.
+
 ## Residual risks
 
 - Community runtime implementation, migrations `0006_*`, OpenAPI paths and
@@ -118,3 +138,6 @@ Content checks recorded with the same run:
 - Independent cross-model review has not yet been recorded; the sign-off area
   is reserved in
   [M1-10 Independent review sign-off](M1-10-architecture-review.md#independent-review-sign-off).
+- The M1-01 `M2-00` prerequisites and P1 improvements must land before the
+  Community implementation starts; see the
+  [remediation plan](gap-analysis/M1-01-remediation-plan.md#m2-00-entry-gate).

@@ -231,6 +231,8 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 
 ## Module conclusion
 
+Module status: module 12 `Verified`.
+
 Module 12 is `Verified`. The schema is uniform, tenant-owned, composite-key
 enforced, append-only where required, timezone-consistent, and reproduced from
 versioned migrations that a fresh PostgreSQL 19 instance applies cleanly. Parity

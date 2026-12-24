@@ -252,6 +252,8 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 
 ## Module conclusion
 
+Module status: module 1 `Verified`, module 2 `Verified`.
+
 Both modules are `Verified` for Phase 1. The workspace is a clean, acyclic,
 modular monolith with a single infrastructure and presentation entry point, and
 the prohibited dependency directions of contract section 4.2 B are all absent.

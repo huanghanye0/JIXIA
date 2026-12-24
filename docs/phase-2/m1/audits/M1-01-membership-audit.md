@@ -208,6 +208,8 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 
 ## Module conclusion
 
+Module status: module 7 `Partial`.
+
 Module 7 is `Verified` for Phase 1 behaviour: membership is independent,
 versioned, state-machine enforced, audited and complete for organization and
 Space scopes. It is `Partial` only for three forward-looking items: a

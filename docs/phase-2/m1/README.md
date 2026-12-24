@@ -6,16 +6,25 @@ production code, zero migrations and zero changes to Phase 1 contracts, CI
 jobs or frozen Core tables.
 
 Baseline: `origin/main` at
-`cfb903b9ac94d21778f4743cccb5a87be314b052ec8292ddc9899be36eea1052`.
+`254435c1bbad14e1a7941eed41cf09a0943de107f6dcf121c6daf05e1b0ac1b9`.
+The earlier M1 design baseline was `cfb903b9ac94d21778f4743cccb5a87be314b052ec8292ddc9899be36eea1052`;
+the M1-01 audit re-verified every claim against `254435c1`.
+
+M1-01 acceptance decision: `PASS WITH CONDITIONS`. Phase 1 Core has zero P0
+security or tenant-isolation vulnerabilities; the Core prerequisites for
+Community coding are registered as `M2-00` integration preconditions. See the
+[M1-01 Final Audit Report](M1-01-core-implementation-audit.md#17-m1-01-acceptance-decision).
 Owner-approved decisions: all six M1 decisions locked to Option A (see
 [M1-10](M1-10-architecture-review.md#owner-decision-traceability)).
 
 ## Document map
 
-All 12 files in `docs/phase-2/m1/`:
+All 24 files in `docs/phase-2/m1/`: the 12 original M1 documents below, then the
+10 audit volumes in `audits/` and the 2 gap-analysis documents in
+`gap-analysis/`.
 
 1. [README.md](README.md) — this index, traceability matrix, roadmap and engineering principles.
-2. [M1-01 Core Implementation Audit](M1-01-core-implementation-audit.md) — Task M1-01 Phase 1 evidence audit, gaps and M2-00 prerequisites.
+2. [M1-01 Final Audit Report](M1-01-core-implementation-audit.md) — `JIXIA-M1-01` section 22 audit report, 17-module summary, gap register, M2-00 prerequisites and the acceptance decision.
 3. [M1-02 Domain Boundary](M1-02-domain-boundary.md) — deliverable M1-01: bounded context, submodules and communication matrix.
 4. [M1-03 Domain Model](M1-03-domain-model.md) — deliverables M1-02, M1-03 and M1-04: aggregates, state machines and ERD.
 5. [M1-04 Database Design](M1-04-database-design.md) — deliverable M1-05: `community` schema DDL, constraints, RLS and lock order.
@@ -26,6 +35,32 @@ All 12 files in `docs/phase-2/m1/`:
 10. [M1-09 Test Strategy](M1-09-test-strategy.md) — deliverable M1-11: five test layers, security scenarios, PBT and differential strategy.
 11. [M1-10 Architecture Review](M1-10-architecture-review.md) — Task M1-10 gap closure, decision traceability, risks and review sign-off area.
 12. [M1-12 Acceptance Report](M1-12-acceptance-report.md) — deliverable M1-12: 30 Definition of Done items with evidence links.
+
+## Audit volume index
+
+Ten M1-01 audit volumes under `audits/` cover all 17 audit modules:
+
+| # | Volume | Modules |
+|---|---|---|
+| 1 | [Project structure and domain audit](audits/M1-01-project-structure-and-domain-audit.md) | 1, 2 |
+| 2 | [Identity and principal audit](audits/M1-01-identity-and-principal-audit.md) | 3 |
+| 3 | [Tenant and organization audit](audits/M1-01-tenant-and-organization-audit.md) | 4, 5 |
+| 4 | [Resource and space audit](audits/M1-01-resource-and-space-audit.md) | 6 |
+| 5 | [Membership audit](audits/M1-01-membership-audit.md) | 7 |
+| 6 | [Authorization audit](audits/M1-01-authorization-audit.md) | 8 |
+| 7 | [Event, outbox and audit log audit](audits/M1-01-event-outbox-and-audit-log-audit.md) | 9, 10, 11 |
+| 8 | [Database audit](audits/M1-01-database-audit.md) | 12 |
+| 9 | [API contract and testing audit](audits/M1-01-api-contract-and-testing-audit.md) | 13, 14 |
+| 10 | [Configuration, plugin and agent audit](audits/M1-01-config-plugin-and-agent-audit.md) | 15, 16, 17 |
+
+## Gap analysis index
+
+Two M1-01 gap documents under `gap-analysis/`:
+
+| Document | Content |
+|---|---|
+| [Integration gap analysis](gap-analysis/M1-01-integration-gap-analysis.md) | 17 gap cards `GAP-001` to `GAP-017`, `G-01` to `G-10` traceability and `M2-00` P1 to P4 mapping |
+| [Remediation plan](gap-analysis/M1-01-remediation-plan.md) | Three ordered remediation stages, the `M2-00` entry gate, acceptance criteria, verification commands and non-refactor red lines |
 
 Architecture decision records live in
 [docs/decisions/README.md](../../decisions/README.md): ADRs `0013` through
@@ -56,7 +91,7 @@ This matrix covers all 12 deliverables `M1-01` through `M1-12`, all 10 Tasks
 
 | Task | Output in M1 | Deliverables covered | ADRs referenced |
 |---|---|---|---|
-| M1-01 | [M1-01 Core Implementation Audit](M1-01-core-implementation-audit.md#core-subsystem-audit) | M1-10 evidence input | [0013](../../decisions/0013-community-bounded-context.md), [0023](../../decisions/0023-community-modular-monolith-boundary.md) |
+| M1-01 | [M1-01 Final Audit Report](M1-01-core-implementation-audit.md#core-subsystem-audit), [audit volumes](#audit-volume-index), [gap analysis](#gap-analysis-index) | M1-10 evidence input | [0013](../../decisions/0013-community-bounded-context.md), [0023](../../decisions/0023-community-modular-monolith-boundary.md) |
 | M1-02 | [M1-02 Domain Boundary](M1-02-domain-boundary.md#bounded-context-definition) | M1-01 | [0013](../../decisions/0013-community-bounded-context.md), [0023](../../decisions/0023-community-modular-monolith-boundary.md), [0024](../../decisions/0024-defer-plugin-runtime-in-community-m1.md) |
 | M1-03 | [M1-03 Domain Model](M1-03-domain-model.md#aggregates-and-invariants) | M1-02, M1-03, M1-04 | [0014](../../decisions/0014-community-space-one-to-one-mapping.md), [0016](../../decisions/0016-principal-as-unified-community-actor.md), [0019](../../decisions/0019-separate-topic-post-comment-aggregates.md), [0021](../../decisions/0021-postgresql-composite-ownership-constraints.md) |
 | M1-04 | [M1-04 Database Design](M1-04-database-design.md#physical-ddl-draft) | M1-05 | [0014](../../decisions/0014-community-space-one-to-one-mapping.md), [0018](../../decisions/0018-community-owned-business-data-schema.md), [0020](../../decisions/0020-bounded-community-settings-model.md), [0021](../../decisions/0021-postgresql-composite-ownership-constraints.md) |
@@ -88,7 +123,7 @@ This matrix covers all 12 deliverables `M1-01` through `M1-12`, all 10 Tasks
 
 | Milestone | Name | Scope and exit condition |
 |---|---|---|
-| M1 | Community Domain Foundation | This baseline: 12 M1 documents, 12 ADRs, guardrail sync; zero code. Exit: independent review `APPROVE_READY` on frozen commit |
+| M1 | Community Domain Foundation | This baseline: 12 M1 design documents, 10 M1-01 audit volumes, 2 gap-analysis documents, 12 ADRs and guardrail sync; zero code. M1-01 acceptance decision `PASS WITH CONDITIONS`. Exit: independent review `APPROVE_READY` on frozen commit |
 | M2 | Community Core Implementation | Implement M2-00 Core prerequisites, `crates/domain-community`, `crates/kernel/src/community/`, `migrations/0006_community_schema.sql` and RLS verification; exit: PostgreSQL 19 RLS/mutation gate and domain/security tests green |
 | M3 | Community HTTP Contracts and Client Projection | Add Community OpenAPI paths, JSON Schema, fixtures, Rust DTOs and regenerated `@jixia/api-client`; exit: three-way differential and live differential green |
 | M4 | Interaction, Moderation and Notification Runtime | Implement reactions, follows, reports, moderation actions and in-community notifications through existing gateways and outbox consumers; exit: moderation and notification security scenarios green |
@@ -141,4 +176,6 @@ none may weaken a Phase 1 locked assertion.
   — future Community test gates and commands.
 - [M1-10 Architecture Review](M1-10-architecture-review.md#independent-review-sign-off)
   — independent cross-model review sign-off area.
+- [M1-01 Final Audit Report](M1-01-core-implementation-audit.md) — 17-section
+  audit report, 17-module table and the 29-item DoD checklist.
 - [ADR index](../../decisions/README.md) — all 24 ADRs with links.

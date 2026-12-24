@@ -393,6 +393,8 @@ Scenario count: eight rows, matching contract section 16.3 exactly.
 
 ## Module conclusion
 
+Module status: module 13 `Partial`, module 14 `Partial`.
+
 Module 13 is `Verified` for contract strictness, parity, error shape, pagination
 and idempotency, and `Partial` only for the port-trait surface that Community
 needs, which is the same root cause as the M2-00 P1 helper extraction
