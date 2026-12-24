@@ -159,8 +159,8 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Test Evidence | `crates/kernel/tests/wave2_runtime.rs` and `apps/server/tests/wave2_pr1_http.rs` pass in the local PostgreSQL 19 run, asserting the audit and outbox pair |
 | Findings | Every principal mutation writes one allow audit row and one outbox event in the same transaction. |
 | Risk Analysis | Low. |
-| Impact on Community Domain | Community can audit-link principal changes to Community membership changes through `correlation_id` once M2-00 P3 lands. Today the correlation value is generated at the write point, which is recorded as GAP-003. |
-| Recommended Action | Thread the request correlation identifier through the write helpers in M2-00 P3 (GAP-003). |
+| Impact on Community Domain | Community can audit-link principal changes to Community membership changes through `correlation_id` once M2-00 P3 lands. Today the correlation value is generated at the write point, which is recorded as GAP-008. |
+| Recommended Action | Thread the request correlation identifier through the write helpers in M2-00 P3 (GAP-008). |
 | ADR Required | No. Covered by ADR 0004 and ADR 0011. |
 | Owning Module | Identity / Principal |
 | Acceptance Criteria | Each principal mutation produces exactly one audit row and one outbox event with the same `correlation_id`. |
@@ -177,9 +177,9 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Database Evidence | `core.organization_memberships`, `core.space_memberships`, `core.roles`, `core.principal_role_assignments`, `core.delegation_grants` |
 | Test Evidence | `crates/domain-authz/tests/pbt.rs` property `pbt_wave2_structural_capability_scope_laws` passes locally with 1,000 cases |
 | Findings | A principal's authorization context is complete for tenant, organization and space scopes at the audited baseline. |
-| Risk Analysis | Medium. The explicit RBAC lookup does not require an active space membership row, so a removed member could retain role-derived capabilities. This is a Phase 2 entry condition, recorded as GAP-006, and it is not exploitable through any Phase 1 route because Phase 1 has no role-revocation path that leaves an assignment behind. |
+| Risk Analysis | Medium. The explicit RBAC lookup does not require an active space membership row, so a removed member could retain role-derived capabilities. This is a Phase 2 entry condition, recorded as GAP-005, and it is not exploitable through any Phase 1 route because Phase 1 has no role-revocation path that leaves an assignment behind. |
 | Impact on Community Domain | Community member removal depends on this join; it must be hardened in M2-00 P4 before Community membership management ships. |
-| Recommended Action | Add the active-membership join in the space-scope explicit RBAC query and cover it with a negative test (GAP-006). |
+| Recommended Action | Add the active-membership join in the space-scope explicit RBAC query and cover it with a negative test (GAP-005). |
 | ADR Required | No. Covered by ADR 0003 and ADR 0017. |
 | Owning Module | Identity / Principal |
 | Acceptance Criteria | A principal whose space membership is `left` or `revoked` resolves zero space-scope role capabilities. |
@@ -209,7 +209,7 @@ Module status: module 3 `Verified`.
 
 Module 3 is `Verified`. The principal model is unified, typed, credential-separated,
 state-managed, auditable and usable as the sole Community actor. The single
-improvement is the PDP active-membership join, registered as GAP-006 and scoped
+improvement is the PDP active-membership join, registered as GAP-005 and scoped
 to M2-00 P4; it is not a Phase 1 security defect and does not affect the
 `PASS WITH CONDITIONS` decision.
 

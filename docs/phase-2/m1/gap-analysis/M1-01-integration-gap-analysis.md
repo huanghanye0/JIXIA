@@ -36,7 +36,7 @@ collapsed into a claim of Phase 1 P0 vulnerabilities.
 | GAP-008 | Outbox | `correlation_id` is generated at write points instead of being request-scoped | P1 | Pending | G-09 | P3 |
 | GAP-009 | Audit Log | The audit projection returns `null` `resource_id` for non-`resource` kinds | P2 | Pending | G-08 | - |
 | GAP-010 | Database | The explicit migration registry requires manual registration of the future `0006_community_schema.sql` | P2 | Pending | - | - |
-| GAP-011 | API Contracts | Eight of the ten logical gateways exist as concrete functions rather than published port traits; the response envelope contract is resolved | P1 | Pending | G-05 | P1 dependency |
+| GAP-011 | API Contracts | Nine of the ten logical gateways exist as concrete functions rather than published port traits; the response envelope contract is resolved | P1 | Pending | G-05 | P1 |
 | GAP-012 | Testing | The negative guardrail suite copies the full repository once per case and is slow | P2 | Pending | - | - |
 | GAP-013 | Configuration | No gap found; configuration is typed, bounded and secret-safe | None | Resolved | - | - |
 | GAP-014 | Plugin Foundation | Intentionally deferred by ADR 0024; zero plugin code | P2 | Resolved | - | - |
@@ -260,13 +260,13 @@ because those areas were resolved with no action. Status distribution: 11
 | Related Module | API Contracts |
 | Related Requirement | `JIXIA-M1-01` section 15.2, section 15.4 and section 15.5 |
 | Current Status | Open for the interface shape; the envelope contract question is resolved in `M1-08`; the trait implementation is part of the M2 entry gate |
-| Evidence | Source: ten logical gateways, one available as a reusable type (`crates/kernel-boundary/src/lib.rs:80-100`) and nine as concrete functions (`crates/kernel/src/{identity_service,space_service,resource_service,membership_service,pdp,audit,outbox}.rs`). Database: not applicable. Tests: behavioural coverage exists; no trait contract test exists |
+| Evidence | Source: ten logical gateways, one available as a reusable type (`crates/kernel-boundary/src/lib.rs:80-100`) and nine as concrete functions (`crates/kernel/src/{identity_service,space_service,resource_service,membership_service,pdp,audit}.rs` and `crates/kernel/src/outbox/`). Database: not applicable. Tests: behavioural coverage exists; no trait contract test exists |
 | Expected Behavior | A consuming bounded context compiles against eight port traits plus the tenant context provider, with error types and transaction rules fixed by the trait |
 | Actual Behavior | A consumer binds to concrete kernel functions |
 | Impact | The integration surface is wider than necessary and cannot be frozen independently of kernel internals |
 | Risk | Low for correctness, medium for maintainability |
 | Priority | P1 |
-| Recommended Solution | Publish the eight `M1-05` traits together with the GAP-004 helpers and add one contract test per trait. The response envelope, error codes, pagination and idempotency shape are already resolved by `M1-08`, which is why this record is `Resolved` at the design level |
+| Recommended Solution | Publish the eight `M1-05` port traits together with the GAP-004 helpers and add one contract test per trait; those eight traits cover the nine gateways that are still concrete functions, because `EventPublisher` and `OutboxGateway` share one trait. The response envelope, error codes, pagination and idempotency shape are already resolved by `M1-08`; only the trait surface remains |
 | Required ADR | No. ADR 0006, ADR 0017 and ADR 0023 own this area |
 | Acceptance Criteria | Every trait has a kernel implementation and a contract test; no consuming crate references a concrete service function directly |
 | Status | Pending |
@@ -285,7 +285,7 @@ transaction helper change.
 | Related Module | Testing |
 | Related Requirement | `JIXIA-M1-01` section 16.4 (repeatable results) |
 | Current Status | Correct but slow |
-| Evidence | Source: `scripts/test_verify_contracts.py:50-57` (`copy_snapshot` uses `shutil.copytree` with an ignore list). Database: not applicable. Tests: the suite exits 0; the measured wall time is recorded in the [verification matrix](../M1-01-core-implementation-audit.md#verification-matrix) |
+| Evidence | Source: `scripts/test_verify_contracts.py:50-57` (`copy_snapshot` uses `shutil.copytree` with an ignore list). Database: not applicable. Tests: the suite exits 0; the measured wall time is 362 s to 386 s per full run (`cases=193`), recorded in the [verification matrix](../M1-01-core-implementation-audit.md#verification-matrix) |
 | Expected Behavior | The same negative coverage completes quickly enough to run on every edit |
 | Actual Behavior | Each case pays a full repository copy, so wall time grows linearly with the case count |
 | Impact | Slower feedback during M2; no coverage loss |
@@ -439,7 +439,7 @@ GAP-004, G-06 and G-10 both map to GAP-017, and the remaining six map one to one
 | GAP-008 | G-09 | P3 | Yes, for endpoint tracing |
 | GAP-009 | G-08 | - | No |
 | GAP-010 | - | - | No, until the schema milestone |
-| GAP-011 | G-05 | P1 dependency | No, design resolved |
+| GAP-011 | G-05 | P1 | Yes, shared with GAP-004 |
 | GAP-012 | - | - | No |
 | GAP-013 | - | - | No |
 | GAP-014 | - | - | No |
@@ -450,9 +450,8 @@ GAP-004, G-06 and G-10 both map to GAP-017, and the remaining six map one to one
 ## Conclusion
 
 The audit found no P0 security or tenant-isolation defect in Phase 1. Three
-records gate the start of Community coding (GAP-004, GAP-005, GAP-007). Two are
-P1 required improvements (GAP-006, GAP-008) and one P1 contract is resolved
-(GAP-011). Five P2 records remain pending (GAP-009, GAP-010, GAP-012, GAP-015,
+records gate the start of Community coding (GAP-004, GAP-005, GAP-007). Three
+are P1 required improvements (GAP-006, GAP-008, GAP-011). Five P2 records remain pending (GAP-009, GAP-010, GAP-012, GAP-015,
 GAP-016) and two P2 records are resolved by decision (GAP-014, GAP-017). Four
 records are resolved with no action (GAP-001, GAP-002, GAP-003, GAP-013). The
 remediation order is specified in the

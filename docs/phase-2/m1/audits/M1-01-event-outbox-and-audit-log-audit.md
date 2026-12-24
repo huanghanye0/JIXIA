@@ -4,7 +4,7 @@
 
 This volume covers audit module 9 (Event System, priority P1), module 10
 (Outbox, priority P1) and module 11 (Audit Log, priority P1) of `JIXIA-M1-01`
-section 2.2. It contains thirteen structured audit records covering contract
+section 2.2. It contains sixteen structured audit records covering contract
 sections 11.2, 11.5, 12.2, 12.4, 13.2 and 13.4.
 
 ## Baseline and evidence conventions
@@ -105,7 +105,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Database Evidence | `core.outbox_events` stores `id`, `event_version`, `correlation_id`, `causation_id`, `hop_count` |
 | Test Evidence | `pbt_05_event_envelope_hop_limit` passes locally with 1,000 cases |
 | Findings | Identity, version and correlation are present and constrained. |
-| Risk Analysis | Medium. `correlation_id` is generated at the write point rather than threaded from the request, so an HTTP response cannot be joined to its event by correlation. Recorded as GAP-003 and M2-00 P3. |
+| Risk Analysis | Medium. `correlation_id` is generated at the write point rather than threaded from the request, so an HTTP response cannot be joined to its event by correlation. Recorded as GAP-008 and M2-00 P3. |
 | Impact on Community Domain | Community tracing across HTTP, audit and outbox needs the request-level correlation value. |
 | Recommended Action | Thread the request correlation identifier in M2-00 P3. |
 | ADR Required | No. Covered by ADR 0005 and ADR 0011. |
@@ -162,7 +162,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Database Evidence | `event_type` is an open two-segment string, so the database would accept a Community event type at the audited baseline |
 | Test Evidence | No Community event exists to test; the rejection is structural rather than behavioural |
 | Findings | The storage layer and the envelope could carry 15 Community event types at the audited baseline, but the typed contract would reject them because `EntityType`, `EventOperation` and `AnyEntityId` are closed. |
-| Risk Analysis | Medium. A Community producer added before M2-00 P2 would dead-letter its own events. Registered as GAP-007 and GAP-008. |
+| Risk Analysis | Medium. A Community producer added before M2-00 P2 would dead-letter its own events. Registered as GAP-007. |
 | Impact on Community Domain | The 15 M1 Community events require the M2-00 P2 enum, identifier and cursor extensions before they can be emitted. |
 | Recommended Action | Extend `EntityType`, `EventOperation`, `AnyEntityId` and `CursorEntity` in one M2-00 P2 change, with schema, fixture, Zod and OpenAPI updates and zero-drift differential. |
 | ADR Required | No. Covered by ADR 0007 and ADR 0022. |
@@ -352,9 +352,9 @@ Module 9 and module 10 are `Verified`: the event contract is single and strict,
 publication is transactional, consumption is idempotent by database constraint,
 dispatch is per-tenant, retry and dead-letter paths are separate, and retention
 never purges undelivered work. Module 9 is `Partial` only for the closed-enum
-extension that Community needs (GAP-007 and GAP-008). Module 11 is `Verified`
+extension that Community needs (GAP-007). Module 11 is `Verified`
 for write, attribution and tamper protection, and `Partial` only for the frozen
-projection limit and the request-correlation gap (GAP-009 and GAP-003). None of
+projection limit and the request-correlation gap (GAP-009 and GAP-008). None of
 these items is a Phase 1 P0 security finding.
 
 ## References

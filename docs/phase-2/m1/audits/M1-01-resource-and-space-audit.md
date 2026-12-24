@@ -124,7 +124,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Database Evidence | `migrations/0001_core_schema.sql:147-170`; the table deliberately has no `role` column |
 | Test Evidence | `apps/server/tests/wave2_pr2_http.rs` membership regression test passes against PostgreSQL 19 in the local run |
 | Findings | Membership is a separate relation keyed by Space and principal. Roles are not stored on the membership row. |
-| Risk Analysis | Low for Phase 1. The missing role column is a design decision, not a defect; the Phase 2 consequences are recorded in the membership volume and GAP-006. |
+| Risk Analysis | Low for Phase 1. The missing role column is a design decision, not a defect; the Phase 2 consequences are recorded in the membership volume and GAP-005. |
 | Impact on Community Domain | Community delegates membership to Core and models roles as Space-scoped roles plus assignments (ADR 0015). |
 | Recommended Action | None. |
 | ADR Required | No. Covered by ADR 0003 and ADR 0015. |

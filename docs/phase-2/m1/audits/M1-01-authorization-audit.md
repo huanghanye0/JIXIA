@@ -124,7 +124,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Test Evidence | `pbt_wave2_capability_catalog_and_structural_baseline` passes locally with 1,000 cases and asserts catalog risk levels and audit actions |
 | Findings | Actions are explicit, three-segment and validated at both the Rust and database layers. The catalog is a static, enumerable set. |
 | Risk Analysis | Low. |
-| Impact on Community Domain | The 25 Community capabilities must be added to this catalog before they can be authorized; that is GAP-001 and M2-00 P4. |
+| Impact on Community Domain | The 25 Community capabilities must be added to this catalog before they can be authorized; that is GAP-006 and M2-00 P4. |
 | Recommended Action | Register the 25 capabilities in M2-00 P4 with risk levels and denied audit actions. |
 | ADR Required | No. Covered by ADR 0017. |
 | Owning Module | Authorization |
@@ -142,7 +142,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Database Evidence | `migrations/0001_core_schema.sql:212-302` |
 | Test Evidence | `pbt_wave2_pdp_order_partial_order_laws` and the wave 2 HTTP role tests pass locally with 1,000 cases and against PostgreSQL 19 |
 | Findings | RBAC is complete for the three scopes; role definitions are stored, permissions are bound to roles, and assignments bind principals. |
-| Risk Analysis | Medium. Role revocation is not yet possible because the application role lacks `DELETE` on assignments; recorded as GAP-006 and M2-00 P4. |
+| Risk Analysis | Medium. Role revocation is not yet possible because the application role lacks `DELETE` on assignments; recorded as GAP-005 and M2-00 P4. |
 | Impact on Community Domain | The four Community roles and their permission bindings can use this model directly. |
 | Recommended Action | Add the additive `DELETE` grant in M2-00 P4. |
 | ADR Required | No. Covered by ADR 0003 and ADR 0017. |
@@ -247,8 +247,8 @@ Module 8 is `Verified`. Authorization is a single server-side enforcement point
 with a three-state decision, explicit-deny precedence, scope-aware RBAC and
 policy evaluation, non-amplifying single-hop delegation, a mandatory approval
 gate for high-risk agent actions, and complete denial auditing. The only Phase 2
-extension is registering the 25 Community capabilities, which is GAP-001, and
-the `DELETE` grant plus active-membership join, which is GAP-006; both are M2-00
+extension is registering the 25 Community capabilities, which is GAP-006, and
+the `DELETE` grant plus active-membership join, which is GAP-005; both are M2-00
 P4 prerequisites, not Phase 1 defects.
 
 ## References

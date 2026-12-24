@@ -90,7 +90,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Database Evidence | `core.audit_logs.reason_code` pattern, which mirrors the error taxonomy |
 | Test Evidence | `apps/server/src/problem.rs` unit tests assert exhaustive mapping for contract, identity, kernel and space errors and pass locally; the W4 concurrency run observed `{200: 60, 201: 30, 400: 30, 403: 60, 404: 60}` with zero unexpected 5xx |
 | Findings | One envelope, one frozen code set, exhaustive mapping tests. |
-| Risk Analysis | Medium. `Problem.trace_id` is currently hardcoded `None` (`apps/server/src/problem.rs:171`), so a client cannot correlate an error response with the audit trail. Recorded as GAP-003 and M2-00 P3. |
+| Risk Analysis | Medium. `Problem.trace_id` is currently hardcoded `None` (`apps/server/src/problem.rs:171`), so a client cannot correlate an error response with the audit trail. Recorded as GAP-008 and M2-00 P3. |
 | Impact on Community Domain | Community error responses will use the same envelope and will need the populated `trace_id`. |
 | Recommended Action | Populate `trace_id` from the request correlation identifier in M2-00 P3. |
 | ADR Required | No. Covered by ADR 0005. |
@@ -111,7 +111,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Findings | Pagination is keyset-based, tamper-evident and entity-tagged; no offset pagination exists. |
 | Risk Analysis | Low. |
 | Impact on Community Domain | Community lists must use the same cursor format and must tag their own cursor entity. |
-| Recommended Action | Extend `CursorEntity` with Community tags in M2-00 P2 (GAP-008). |
+| Recommended Action | Extend `CursorEntity` with Community tags in M2-00 P2 (GAP-007). |
 | ADR Required | No. Covered by ADR 0007. |
 | Owning Module | API Contracts |
 | Acceptance Criteria | A cursor minted for one entity kind is rejected for another. |
@@ -147,7 +147,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Database Evidence | `runtime.auth_sessions` binds the session to a tenant |
 | Test Evidence | `apps/server/tests/wave0_http.rs` and `wave1_pr2_http.rs` pass locally; the security negatives assert that a forged header cannot change the context |
 | Findings | The context is per-request, typed and not client-overridable. |
-| Risk Analysis | Medium. The context has no request-scoped `correlation_id`, so trace, audit and outbox values are not joined. Recorded as GAP-003 and M2-00 P3. |
+| Risk Analysis | Medium. The context has no request-scoped `correlation_id`, so trace, audit and outbox values are not joined. Recorded as GAP-008 and M2-00 P3. |
 | Impact on Community Domain | Community handlers need the same context plus a correlation value for end-to-end tracing. |
 | Recommended Action | Add `correlation_id` to the session and generate it once per request in middleware. |
 | ADR Required | No. Covered by ADR 0005 and ADR 0017. |
@@ -162,7 +162,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Target | Contract sections 15.4 and 15.5: whether another domain can use Core without reading its tables |
 | Audit Status | Partial |
 | Evidence Level | E2 |
-| Code Evidence | Core exposes public service functions with typed DTOs, and the SQLx wrapper is confined to `jixia-kernel`; there is no published trait surface for eight of the ten logical gateways |
+| Code Evidence | Core exposes public service functions with typed DTOs, and the SQLx wrapper is confined to `jixia-kernel`; there is no published trait surface for nine of the ten logical gateways |
 | Database Evidence | Not applicable to this item |
 | Test Evidence | Existing tests target concrete functions; no trait contract test exists because no trait is published |
 | Findings | At the audited baseline a consuming domain must call concrete kernel functions, which exposes more than a port trait would. |
@@ -184,7 +184,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Code Evidence | See the gateway table below; behaviour exists for all ten, and one is a reusable type at the audited baseline |
 | Database Evidence | Not applicable to this item |
 | Test Evidence | Behavioural coverage exists per gateway through HTTP and property tests; interface coverage does not exist for nine of the ten |
-| Findings | Eight of the ten gateways are implemented as concrete functions with no port trait, one is a fully reusable type, and one is available only through the broad `PgTenantTx` transaction handle. |
+| Findings | Nine of the ten gateways are implemented as concrete functions with no port trait, and one is a fully reusable type at the audited baseline. |
 | Risk Analysis | Medium. This is an interface-shape gap, not a behaviour gap, and it is the same root cause as AUD-AP-07. |
 | Impact on Community Domain | Community integration must wait for the trait surface or accept a concrete-function dependency. |
 | Recommended Action | Publish the traits in M2-00 P1 (GAP-011). |
@@ -208,7 +208,9 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | 10 | `OutboxGateway` | Write reliable event records | Implemented as a function, no trait | `crates/kernel/src/outbox/repository.rs:68-107`; `wave3_outbox_http.rs` (E1) |
 
 Row count: ten, matching contract section 15.2 exactly. None of the ten is
-`Missing`; the gap is interface shape, recorded as GAP-011.
+`Missing`; the gap is interface shape, recorded as GAP-011. The nine
+gateways that are concrete functions are covered by the eight `M1-05` port
+traits, because `EventPublisher` and `OutboxGateway` share one trait.
 
 ## Testing audit records
 

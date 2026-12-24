@@ -34,9 +34,10 @@ covered.
 Conditions. Three integration prerequisites must land before Community coding
 starts: shared-transaction Core helpers with published gateway traits
 (`GAP-004`), the identifier, event and cursor extensions (`GAP-007`), and the
-`DELETE` grant plus active-membership RBAC join (`GAP-005`). Two P1 improvements
-are required within M2: request-scoped `correlation_id` (`GAP-008`) and the 25
-Community capability registrations (`GAP-006`). P2 records are either deferred
+`DELETE` grant plus active-membership RBAC join (`GAP-005`). Three P1
+improvements are required within M2: request-scoped `correlation_id` (`GAP-008`),
+the 25 Community capability registrations (`GAP-006`) and the published gateway
+port traits (`GAP-011`). P2 records are either deferred
 with a milestone or resolved by decision, and four areas are `Resolved` because
 the audit found no gap there.
 
@@ -96,7 +97,7 @@ no shared development database was mutated.
 | # | Command | Result |
 |---|---|---|
 | 1 | `python3 scripts/verify_contracts.py` | Exit 0, `ALL CONTRACT GUARDRAILS PASSED` |
-| 2 | `python3 scripts/test_verify_contracts.py` | Exit 0, `NEGATIVE_GUARDRAIL_SUITE_OK`; measured wall time recorded in the pull request |
+| 2 | `python3 scripts/test_verify_contracts.py` | Exit 0, `NEGATIVE_GUARDRAIL_SUITE_OK cases=193 baseline=valid`; measured wall time 362 s to 386 s per full run, which is the runtime `GAP-012` records |
 | 3 | `cargo fmt --all -- --check` | Exit 0, no output |
 | 4 | `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
 | 5 | `cargo deny check bans licenses` | Exit 0, `bans ok, licenses ok` |
@@ -155,7 +156,7 @@ source inspection. Volume links are relative to this report.
 | # | Module | Audit Status | Evidence Level | Key Finding | Owning Module |
 |---|---|---|---|---|---|
 | 1 | [Project Structure](audits/M1-01-project-structure-and-domain-audit.md#aud-ps-01-workspace-membership-and-package-scope) | Verified | E1 | Ten-member acyclic workspace, single package scope, no duplicate infrastructure | Project Structure |
-| 2 | [Domain Architecture](audits/M1-01-project-structure-and-domain-audit.md#aud-da-02-community-to-core-integration-surface) | Verified | E1 | Clean contract, domain, kernel and server layers; eight gateways exist as functions, not traits | Domain Architecture |
+| 2 | [Domain Architecture](audits/M1-01-project-structure-and-domain-audit.md#aud-da-02-community-to-core-integration-surface) | Verified | E1 | Clean contract, domain, kernel and server layers; nine gateways exist as functions, not traits | Domain Architecture |
 | 3 | [Identity / Principal](audits/M1-01-identity-and-principal-audit.md#aud-id-01-existence-of-a-unified-principal-model) | Verified | E1 | Typed principal model with three kinds, credentials separated, no `UserId` | Identity / Principal |
 | 4 | [Tenant](audits/M1-01-tenant-and-organization-audit.md#aud-ten-06-cross-tenant-access-vulnerabilities) | Verified | E1 | Four-layer isolation; four executable section 6.3 scenarios rejected, two `Not Applicable` | Tenant |
 | 5 | [Organization](audits/M1-01-tenant-and-organization-audit.md#aud-org-01-existence-of-the-organization-model) | Implemented | E1 | Closed lifecycle, two organization kinds, organization-scope RBAC; no organization configuration | Organization |
@@ -187,7 +188,7 @@ source-level evidence recorded in the owning volume.
 |---|---|
 | Unified principal identity with three kinds | `crates/contracts/src/id.rs:98-112,220-262`; `pbt_01_prefixed_ids_roundtrip` |
 | Principal, credential and session separation | `core.principals`, `core.principal_credentials`, `runtime.auth_sessions` |
-| Closed state machines for seven entities | `crates/contracts/src/state.rs:38-160` |
+| Closed state machines for eight entities | `crates/contracts/src/state.rs:42-158` |
 | Four-layer tenant isolation | `PgTenantTx`, `SET LOCAL`, `FORCE` RLS, composite foreign keys |
 | Single server-side authorization point | `crates/kernel/src/pdp.rs:534-580` |
 | Three-state decisions with explicit-deny precedence | `crates/contracts/src/authz.rs:115-165` |
@@ -294,7 +295,7 @@ Deferred: the explicit migration registry requires manual registration of
 | Pagination | Keyset cursor with entity tag and tamper rejection | `crates/contracts/src/pagination.rs:172`; cursor properties |
 | Idempotency | `Idempotency-Key` persisted with digest conflict handling | `runtime.idempotency_keys` |
 | Request context | Per-request `AuthenticatedSession`, no global mutable state | `apps/server/src/middleware.rs:26-46` |
-| Gateway traits | Ten logical gateways: one reusable type, nine concrete functions | see the volume gateway table |
+| Gateway traits | Ten logical gateways: one reusable type, nine concrete functions covered by eight planned `M1-05` port traits | see the volume gateway table |
 | Cross-tenant leak policy | Resource scope mismatch returns not found, not forbidden | `crates/kernel/src/resource_service.rs:463-500` |
 
 The ten-row gateway table is in the
@@ -338,7 +339,7 @@ Seventeen gap records, full cards in the
 | GAP-008 | Outbox | `correlation_id` not request-scoped | P1 | Pending | G-09 | P3 |
 | GAP-009 | Audit Log | `resource_id` null for non-`resource` kinds | P2 | Pending | G-08 | - |
 | GAP-010 | Database | Manual registration of the future Community migration | P2 | Pending | - | - |
-| GAP-011 | API Contracts | Gateways are functions, not traits | P1 | Pending | G-05 | P1 dependency |
+| GAP-011 | API Contracts | Gateways are functions, not traits | P1 | Pending | G-05 | P1 |
 | GAP-012 | Testing | Guardrail suite copies the repository per case | P2 | Pending | - | - |
 | GAP-013 | Configuration | No gap found | None | Resolved | - | - |
 | GAP-014 | Plugin Foundation | Deferred by ADR 0024 | P2 | Resolved | - | - |
@@ -581,8 +582,8 @@ Reasoning:
 2. The three M2 entry gates are prerequisites for new Community code, not
    defects in existing code. They are scoped, specified in `M1-05` and owned by
    named gap records.
-3. The two P1 improvements have concrete acceptance criteria and a place in the
-   M2 plan.
+3. The three P1 improvements have concrete acceptance criteria and a place in
+   the M2 plan.
 4. All P2 items are explicitly deferred with a milestone and an owner.
 5. All twelve section 18 ADR triggers are covered by existing accepted ADRs;
    zero new ADR is required.
@@ -642,8 +643,8 @@ integration conclusion. All 29 are listed here in the contract's order.
 
 | # | Item | Status | Evidence |
 |---|---|---|---|
-| 24 | All P0 gaps are resolved or have a reviewed blocking plan | Met | Zero Phase 1 P0 findings; three M2 entry gates in [section 11](#11-p0-blockers) |
-| 25 | P1 gaps have an implementation plan | Met | [GAP-008](gap-analysis/M1-01-integration-gap-analysis.md#gap-008-request-scoped-correlation-identifier), [GAP-006](gap-analysis/M1-01-integration-gap-analysis.md#gap-006-community-capability-registration), Stage 2 of the [remediation plan](gap-analysis/M1-01-remediation-plan.md#stage-2-p1-required-improvements) |
+| 24 | All P0 gaps are resolved or have a reviewed blocking plan | Met | Zero Phase 1 P0 findings; three M2 entry gates in [section 11](#11-p0-blockers); independent review still pending in `M1-10` |
+| 25 | P1 gaps have an implementation plan | Met | [GAP-008](gap-analysis/M1-01-integration-gap-analysis.md#gap-008-request-scoped-correlation-identifier), [GAP-006](gap-analysis/M1-01-integration-gap-analysis.md#gap-006-community-capability-registration), [GAP-011](gap-analysis/M1-01-integration-gap-analysis.md#gap-011-published-core-gateways-as-port-traits); Stage 1.1 and Stage 2 of the [remediation plan](gap-analysis/M1-01-remediation-plan.md#stage-2-p1-required-improvements) |
 | 26 | P2 gaps are explicitly deferred | Met | [section 13](#13-p2-deferred-improvements) and Stage 3 of the [remediation plan](gap-analysis/M1-01-remediation-plan.md#stage-3-p2-deferred-improvements) |
 | 27 | Required ADRs are complete | Met | [section 14](#14-adr-decisions): 12 of 12 triggers covered, zero new ADR |
 | 28 | Core dependency interfaces for the Community Domain are determined | Met | [section 16](#16-community-domain-integration-baseline) and [M1-05](M1-05-core-integration-contracts.md#gateway-overview) |

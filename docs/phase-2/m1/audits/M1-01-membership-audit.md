@@ -106,7 +106,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Findings | Two role models coexist deliberately: a fixed organization role on the membership row and an open Space role set through assignments. `core.space_memberships` has no role column by design. |
 | Risk Analysis | Low for Phase 1. The role model is the correct one for Community, but it depends on two Phase 2 changes recorded in AUD-MB-09. |
 | Impact on Community Domain | The four Community roles become Space-scoped Core roles, so Community needs no role column and no parallel role table. |
-| Recommended Action | None for Phase 1. See AUD-MB-09 and GAP-006 for the Phase 2 prerequisites. |
+| Recommended Action | None for Phase 1. See AUD-MB-09 and GAP-005 for the Phase 2 prerequisites. |
 | ADR Required | No. Covered by ADR 0003, ADR 0015 and ADR 0017. |
 | Owning Module | Membership |
 | Acceptance Criteria | A Space-scope role assignment grants its capabilities only inside the assigned Space. |
@@ -199,7 +199,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Database Evidence | Grant list at `migrations/0001_core_schema.sql:437-458`; the missing grant forces `revoke_space_role` and member removal to fail with SQLSTATE `42501` once a revocation path is added |
 | Test Evidence | Phase 1 has no role-revocation path, so no Phase 1 test can exercise the missing grant; the PDP shape is asserted by the structural and explicit capability properties |
 | Findings | Two prerequisites remain before Community may manage Space roles: the `DELETE` grant on `core.principal_role_assignments`, and an active-membership requirement in the Space-scope explicit RBAC lookup. |
-| Risk Analysis | Medium for Phase 2, low for Phase 1. A removed member could keep role-derived capabilities once role management exists; in Phase 1 no such path exists. Registered as GAP-006 and M2-00 P4. |
+| Risk Analysis | Medium for Phase 2, low for Phase 1. A removed member could keep role-derived capabilities once role management exists; in Phase 1 no such path exists. Registered as GAP-005 and M2-00 P4. |
 | Impact on Community Domain | Community member removal and owner-transfer demotion depend on both fixes. |
 | Recommended Action | Land the additive grant and the PDP join in M2-00 P4 with negative tests for a revoked member. |
 | ADR Required | No. Covered by ADR 0003, ADR 0015 and ADR 0017. |

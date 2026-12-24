@@ -5,7 +5,7 @@
 This volume covers the three modules added to the `JIXIA-M1-01` audit scope on
 top of the nine Phase 1 subsystems: module 15 (Configuration, priority P1),
 module 16 (Plugin Foundation, priority P2) and module 17 (Agent Foundation,
-priority P2). It contains nine structured audit records.
+priority P2). It contains eleven structured audit records.
 
 ## Baseline and evidence conventions
 

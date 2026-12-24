@@ -4,8 +4,9 @@
 
 This volume covers audit module 1 (Project Structure, priority P1) and audit
 module 2 (Domain Architecture, priority P0) of `JIXIA-M1-01` section 2.2. It
-records ten structured audit items: six for project organisation and dependency
-direction, four for layer separation, module independence and data ownership.
+records eleven structured audit items: five for project organisation and
+dependency direction, six for layer separation, module independence and data
+ownership.
 
 Out of scope for this volume: every runtime tenant, identity, authorization,
 event, database and API question. Those are owned by the sibling volumes indexed
@@ -55,7 +56,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Findings | The Rust workspace is a flat ten-member set with no nested workspaces and no path dependency escaping the repository. The npm workspace exposes exactly one package, `packages/api-client`. |
 | Risk Analysis | Low. A nested or duplicated workspace would let crates drift outside the shared lint and dependency policy. None exists. |
 | Impact on Community Domain | Community code will arrive as `crates/domain-community` plus `crates/kernel/src/community/`, both inside the same workspace, so the workspace lint, `deny.toml` wrapper policy and guardrail member lock apply unchanged. |
-| Recommended Action | None for Phase 1. Register the two new members and the matching guardrail constant in the M2 implementation pull request, per GAP-004 and GAP-010. |
+| Recommended Action | None for Phase 1. Register the one new workspace member (`crates/domain-community`) plus `crates/kernel/src/community/` and the matching guardrail constant in the M2 implementation pull request, per GAP-017. |
 | ADR Required | No. The modular monolith boundary is already decided by ADR 0001 and ADR 0023. |
 | Owning Module | Project Structure |
 | Acceptance Criteria | `cargo metadata --no-deps` reports ten members; `scripts/verify_contracts.py` exits 0 with the member lock unchanged. |
@@ -163,7 +164,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Target | Whether business rules are implemented in Axum handlers |
 | Audit Status | Verified |
 | Evidence Level | E2 |
-| Code Evidence | Handlers in `apps/server/src/routes/` authenticate, translate DTOs and map errors; state transitions live in `crates/contracts/src/state.rs`, authorization decisions in `crates/domain-authz`, persistence in `crates/kernel/src/*_service.rs` |
+| Code Evidence | Handlers in `apps/server/src/handlers/` authenticate, translate DTOs and map errors; state transitions live in `crates/contracts/src/state.rs`, authorization decisions in `crates/domain-authz`, persistence in `crates/kernel/src/*_service.rs` |
 | Database Evidence | Not applicable to this item |
 | Test Evidence | Handler-level tests in `apps/server/tests/wave2_pr1_http.rs` assert HTTP mapping; the underlying decisions are separately covered by unit and property tests in `crates/domain-authz/tests/pbt.rs` |
 | Findings | Handlers contain request plumbing and RFC 9457 mapping, not domain rules. The largest handlers delegate each decision to a kernel service. |
@@ -201,7 +202,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Target | Per-module responsibility, public interface, independent tests, dependency list and data ownership |
 | Audit Status | Verified |
 | Evidence Level | E2 |
-| Code Evidence | Each crate has a single `lib.rs` surface; `crates/domain-identity`, `domain-space`, `domain-authz`, `domain-audit`, `domain-resources`, `domain-events` each own one concern; `crates/kernel/src/{auth,pdp,space_service,resource_service,outbox,audit}.rs` own their tables |
+| Code Evidence | Each crate has a single `lib.rs` surface; `crates/domain-identity`, `domain-space`, `domain-authz`, `domain-audit`, `domain-resources`, `domain-events` each own one concern; `crates/kernel/src/{pdp,space_service,resource_service,audit}.rs` and the `crates/kernel/src/auth/` and `crates/kernel/src/outbox/` modules own their tables |
 | Database Evidence | Table ownership is visible in the migration grouping: identity (`core.principals`, `core.principal_credentials`), space (`core.spaces`), membership (`core.space_memberships`, `core.organization_memberships`), authorization (`core.roles`, `core.permissions`, `core.role_permissions`, `core.principal_role_assignments`, `core.delegation_grants`, `core.space_policies`), events (`core.outbox_events`), audit (`core.audit_logs`) |
 | Test Evidence | Per-crate test targets: `crates/domain-authz/tests/pbt.rs` (seven properties), `crates/domain-audit/tests/pbt.rs` (six), `crates/domain-events/tests/pbt.rs` (four), `crates/domain-resources/tests/pbt.rs` (two), `crates/contracts/tests/pbt.rs` (seventeen) |
 | Findings | Every crate has one stated responsibility, one public surface and its own test target. Data ownership is single-writer per table group. |
@@ -242,7 +243,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Code Evidence | Core exposes concrete public service functions (`crates/kernel/src/space_service.rs:360,472,508,621`; `crates/kernel/src/resource_service.rs:195,279,416,463`) and `TenantContext` (`crates/kernel-boundary/src/lib.rs:80-100`), but no port traits and no shared-transaction entry points |
 | Database Evidence | Not applicable to this item |
 | Test Evidence | Unit, property and HTTP tests exercise the concrete functions; no contract test targets a port trait because none exists |
-| Findings | Eight of the ten logical gateways named in contract section 15.2 exist as behaviour but not as a stable typed contract. Only `TenantContextProvider` exists as a reusable type at the audited baseline. |
+| Findings | Nine of the ten logical gateways named in contract section 15.2 exist as behaviour but not as a stable typed contract. Only `TenantContextProvider` exists as a reusable type at the audited baseline. |
 | Risk Analysis | Medium. Without an interface contract, Community would bind to concrete kernel functions and could drift when Core internals change. |
 | Impact on Community Domain | Community cannot yet compile against a frozen integration surface. M1-05 defines the eight port traits; implementing them is part of M2-00 P1. |
 | Recommended Action | Land the M1-05 port traits with the M2-00 P1 helpers in one pull request; add contract tests per trait. See GAP-004 and GAP-011. |

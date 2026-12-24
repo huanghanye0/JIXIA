@@ -45,15 +45,15 @@ security defects; Phase 1 has zero P0 security or tenant-isolation
 vulnerabilities. They are the security-relevant prerequisites that cannot be
 deferred past the first Community line of code.
 
-### 1.1 P1 shared-transaction helpers (GAP-004)
+### 1.1 P1 shared-transaction helpers and gateway traits (GAP-004, GAP-011)
 
 | Field | Value |
 |---|---|
-| Gap record | GAP-004 |
-| Owning module | Core Space, Resource, Membership and RBAC services inside `jixia-kernel` |
+| Gap record | GAP-004, GAP-011 |
+| Owning module | Core Space, Resource, Membership and RBAC services inside `jixia-kernel`, plus the published port traits on the same pull request |
 | Depends on | Nothing |
 | Must precede | Every Community writer, including Community creation and owner transfer |
-| Acceptance criteria | Each helper commits or rolls back its Core rows together with exactly one audit and one outbox row; public Phase 1 functions delegate to the helpers; `PgTenantTx::executor` remains `pub(crate)` |
+| Acceptance criteria | Each helper commits or rolls back its Core rows together with exactly one audit and one outbox row; public Phase 1 functions delegate to the helpers; `PgTenantTx::executor` remains `pub(crate)`; each of the eight M1-05 port traits is published with a kernel implementation and a contract test |
 | Verification | `PROPTEST_CASES=1000 cargo test --workspace -- --nocapture` with real PostgreSQL credentials; one integration test per helper that forces a later failure and asserts zero partial rows; `python3 scripts/verify_contracts.py` for the wrapper and member locks |
 | Red lines | Do not widen `executor` to `pub`; do not allow Community to open a second transaction; do not relax any `deny.toml` wrapper; do not change the Phase 1 audit or outbox pair count per operation |
 
@@ -83,9 +83,10 @@ deferred past the first Community line of code.
 
 ## Stage 2: P1 required improvements
 
-Stage 2 completes the two P1 improvements. Both are the acceptance proof for a
-part of the `M2-00` gate, so they land immediately after Stage 1 and before the
-first Community endpoint is exposed.
+Stage 2 completes the two P1 improvements that Stage 1.1 does not carry; the
+third, `GAP-011`, lands with the helpers. All three are the acceptance proof for
+a part of the `M2-00` gate, so they land immediately after Stage 1 and before
+the first Community endpoint is exposed.
 
 ### 2.1 End-to-end correlation identifier (GAP-008)
 
@@ -134,7 +135,7 @@ milestone or a dedicated tooling task.
 ## Dependency graph
 
 ```text
-Stage 1.1 GAP-004 (P1 helpers)
+Stage 1.1 GAP-004 + GAP-011 (P1 helpers and port traits)
         |
         +--> Stage 2.1 GAP-008 (correlation end to end)
 

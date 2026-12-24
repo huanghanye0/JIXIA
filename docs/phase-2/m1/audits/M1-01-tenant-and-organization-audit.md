@@ -3,7 +3,7 @@
 ## Scope
 
 This volume covers audit module 4 (Tenant, priority P0) and audit module 5
-(Organization, priority P0) of `JIXIA-M1-01` section 2.2. It contains eleven
+(Organization, priority P0) of `JIXIA-M1-01` section 2.2. It contains seventeen
 structured audit records, including the mandatory six-scenario security table of
 contract section 6.3 and the acceptance criteria of sections 6.5 and 7.4.
 
