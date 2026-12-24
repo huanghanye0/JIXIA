@@ -19,13 +19,13 @@ Owner-approved decisions: all six M1 decisions locked to Option A (see
 
 ## Document map
 
-All 24 files in `docs/phase-2/m1/`: the 12 original M1 documents below, then the
-10 audit volumes in `audits/` and the 2 gap-analysis documents in
-`gap-analysis/`.
+All 31 files in `docs/phase-2/m1/`: the 12 original M1 documents below, the 7
+M1-02 domain-boundary focused documents in `domains/`, the 10 audit volumes in
+`audits/` and the 2 gap-analysis documents in `gap-analysis/`.
 
 1. [README.md](README.md) — this index, traceability matrix, roadmap and engineering principles.
 2. [M1-01 Final Audit Report](M1-01-core-implementation-audit.md) — `JIXIA-M1-01` section 22 audit report, 17-module summary, gap register, M2-00 prerequisites and the acceptance decision.
-3. [M1-02 Domain Boundary](M1-02-domain-boundary.md) — deliverable M1-01: bounded context, submodules and communication matrix.
+3. [M1-02 Domain Boundary](M1-02-domain-boundary.md) — deliverable M1-01: bounded context, submodules, communication matrix and index for the seven [M1-02 focused documents](M1-02-domain-boundary.md#deliverable-navigation).
 4. [M1-03 Domain Model](M1-03-domain-model.md) — deliverables M1-02, M1-03 and M1-04: aggregates, state machines and ERD.
 5. [M1-04 Database Design](M1-04-database-design.md) — deliverable M1-05: `community` schema DDL, constraints, RLS and lock order.
 6. [M1-05 Core Integration Contracts](M1-05-core-integration-contracts.md) — deliverable M1-06: eight port traits, transaction boundary and M2-00 interfaces.
@@ -35,6 +35,22 @@ All 24 files in `docs/phase-2/m1/`: the 12 original M1 documents below, then the
 10. [M1-09 Test Strategy](M1-09-test-strategy.md) — deliverable M1-11: five test layers, security scenarios, PBT and differential strategy.
 11. [M1-10 Architecture Review](M1-10-architecture-review.md) — Task M1-10 gap closure, decision traceability, risks and review sign-off area.
 12. [M1-12 Acceptance Report](M1-12-acceptance-report.md) — deliverable M1-12: 30 Definition of Done items with evidence links.
+
+## M1-02 domain-boundary focused suite
+
+The seven focused documents under `domains/` elaborate the M1-02 boundary
+suite and are linked from the [M1-02 Domain Boundary](M1-02-domain-boundary.md)
+index:
+
+| Deliverable | Focused document | Content |
+|---|---|---|
+| A | [Domain Overview](domains/M1-02-domain-overview.md) | Purpose, 7 principles, five-layer architecture, validation rubric and anti-patterns |
+| B | [Core Boundary](domains/M1-02-core-boundary.md) | 9 Core responsibilities, 15 non-responsibilities and Request Context security boundary |
+| C | [Community Boundary](domains/M1-02-community-boundary.md) | Community positioning, 6 capabilities, Options A/B/C, internal contexts and M1-03 handoff |
+| D | [Domain Ownership](domains/M1-02-domain-ownership.md) | Complete data ownership matrix, 6 access principles and PostgreSQL 19 boundary |
+| E | [Context Map](domains/M1-02-context-map.md) | Gateway reconciliation, future domains and cross-domain interaction sequences |
+| F | [Module Dependency Rules](domains/M1-02-module-dependency-rules.md) | Five-layer workspace mapping, dependency rules and enforcement |
+| G | [Architecture Decisions](domains/M1-02-architecture-decisions.md) | `D-01`–`D-14` decision cards, 24-ADR index and M2-00 exit criteria |
 
 ## Audit volume index
 
@@ -74,7 +90,7 @@ This matrix covers all 12 deliverables `M1-01` through `M1-12`, all 10 Tasks
 
 | Deliverable | Task(s) | Primary document | M1 ADRs (repo ADR) |
 |---|---|---|---|
-| M1-01 Domain Boundary Specification | M1-02 | [M1-02](M1-02-domain-boundary.md#bounded-context-definition) | ADR-M1-001 ([0013](../../decisions/0013-community-bounded-context.md)), ADR-M1-011 ([0023](../../decisions/0023-community-modular-monolith-boundary.md)), ADR-M1-012 ([0024](../../decisions/0024-defer-plugin-runtime-in-community-m1.md)) |
+| M1-01 Domain Boundary Specification | M1-02 | [M1-02](M1-02-domain-boundary.md#bounded-context-definition), [Domain Overview](domains/M1-02-domain-overview.md#jixia-os-five-layer-domain-architecture), [Core Boundary](domains/M1-02-core-boundary.md#nine-core-responsibilities) | ADR-M1-001 ([0013](../../decisions/0013-community-bounded-context.md)), ADR-M1-011 ([0023](../../decisions/0023-community-modular-monolith-boundary.md)), ADR-M1-012 ([0024](../../decisions/0024-defer-plugin-runtime-in-community-m1.md)) |
 | M1-02 Domain Model Spec | M1-03 | [M1-03](M1-03-domain-model.md#aggregates-and-invariants) | ADR-M1-002 ([0014](../../decisions/0014-community-space-one-to-one-mapping.md)), ADR-M1-004 ([0016](../../decisions/0016-principal-as-unified-community-actor.md)) |
 | M1-03 Aggregate Design | M1-03 | [M1-03](M1-03-domain-model.md#aggregates-and-invariants) | ADR-M1-007 ([0019](../../decisions/0019-separate-topic-post-comment-aggregates.md)), ADR-M1-009 ([0021](../../decisions/0021-postgresql-composite-ownership-constraints.md)) |
 | M1-04 Entity Relationship Diagram | M1-03 | [M1-03](M1-03-domain-model.md#entity-relationship-diagram) | ADR-M1-002 ([0014](../../decisions/0014-community-space-one-to-one-mapping.md)), ADR-M1-006 ([0018](../../decisions/0018-community-owned-business-data-schema.md)), ADR-M1-009 ([0021](../../decisions/0021-postgresql-composite-ownership-constraints.md)) |
@@ -92,7 +108,7 @@ This matrix covers all 12 deliverables `M1-01` through `M1-12`, all 10 Tasks
 | Task | Output in M1 | Deliverables covered | ADRs referenced |
 |---|---|---|---|
 | M1-01 | [M1-01 Final Audit Report](M1-01-core-implementation-audit.md#core-subsystem-audit), [audit volumes](#audit-volume-index), [gap analysis](#gap-analysis-index) | M1-10 evidence input | [0013](../../decisions/0013-community-bounded-context.md), [0023](../../decisions/0023-community-modular-monolith-boundary.md) |
-| M1-02 | [M1-02 Domain Boundary](M1-02-domain-boundary.md#bounded-context-definition) | M1-01 | [0013](../../decisions/0013-community-bounded-context.md), [0023](../../decisions/0023-community-modular-monolith-boundary.md), [0024](../../decisions/0024-defer-plugin-runtime-in-community-m1.md) |
+| M1-02 | [M1-02 Domain Boundary](M1-02-domain-boundary.md#bounded-context-definition), [Domain Overview](domains/M1-02-domain-overview.md#seven-architectural-principles), [Core Boundary](domains/M1-02-core-boundary.md#core-positioning), [Community Boundary](domains/M1-02-community-boundary.md#community-positioning), [Domain Ownership](domains/M1-02-domain-ownership.md#complete-data-ownership-matrix), [Context Map](domains/M1-02-context-map.md#three-way-gateway-reconciliation), [Module Dependency Rules](domains/M1-02-module-dependency-rules.md#dependency-rules), [Architecture Decisions](domains/M1-02-architecture-decisions.md#decision-overview) | M1-01 | [0013](../../decisions/0013-community-bounded-context.md), [0023](../../decisions/0023-community-modular-monolith-boundary.md), [0024](../../decisions/0024-defer-plugin-runtime-in-community-m1.md) |
 | M1-03 | [M1-03 Domain Model](M1-03-domain-model.md#aggregates-and-invariants) | M1-02, M1-03, M1-04 | [0014](../../decisions/0014-community-space-one-to-one-mapping.md), [0016](../../decisions/0016-principal-as-unified-community-actor.md), [0019](../../decisions/0019-separate-topic-post-comment-aggregates.md), [0021](../../decisions/0021-postgresql-composite-ownership-constraints.md) |
 | M1-04 | [M1-04 Database Design](M1-04-database-design.md#physical-ddl-draft) | M1-05 | [0014](../../decisions/0014-community-space-one-to-one-mapping.md), [0018](../../decisions/0018-community-owned-business-data-schema.md), [0020](../../decisions/0020-bounded-community-settings-model.md), [0021](../../decisions/0021-postgresql-composite-ownership-constraints.md) |
 | M1-05 | [M1-05 Core Integration Contracts](M1-05-core-integration-contracts.md#gateway-overview) | M1-06 | [0015](../../decisions/0015-community-delegates-membership-to-core.md), [0017](../../decisions/0017-core-authorization-single-enforcement-point.md), [0023](../../decisions/0023-community-modular-monolith-boundary.md) |
@@ -106,24 +122,24 @@ This matrix covers all 12 deliverables `M1-01` through `M1-12`, all 10 Tasks
 
 | ADR | M1 Reference | Title | Primary M1 evidence |
 |---|---|---|---|
-| [0013](../../decisions/0013-community-bounded-context.md) | ADR-M1-001 | Community Bounded Context | [M1-02](M1-02-domain-boundary.md#bounded-context-definition), [M1-04](M1-04-database-design.md#schema-and-logical-mapping) |
-| [0014](../../decisions/0014-community-space-one-to-one-mapping.md) | ADR-M1-002 | Community to Space One-to-One Mapping | [M1-03](M1-03-domain-model.md#aggregates-and-invariants), [M1-04](M1-04-database-design.md#schema-and-logical-mapping) |
-| [0015](../../decisions/0015-community-delegates-membership-to-core.md) | ADR-M1-003 | Community Delegates Membership to Core | [M1-05](M1-05-core-integration-contracts.md#membershipgateway), [M1-06](M1-06-authorization-design.md#role-permission-matrix) |
+| [0013](../../decisions/0013-community-bounded-context.md) | ADR-M1-001 | Community Bounded Context | [M1-02](M1-02-domain-boundary.md#bounded-context-definition), [Domain Overview](domains/M1-02-domain-overview.md#seven-architectural-principles), [M1-04](M1-04-database-design.md#schema-and-logical-mapping) |
+| [0014](../../decisions/0014-community-space-one-to-one-mapping.md) | ADR-M1-002 | Community to Space One-to-One Mapping | [M1-03](M1-03-domain-model.md#aggregates-and-invariants), [M1-04](M1-04-database-design.md#schema-and-logical-mapping), [Community Boundary](domains/M1-02-community-boundary.md#organization-community-and-space-boundary) |
+| [0015](../../decisions/0015-community-delegates-membership-to-core.md) | ADR-M1-003 | Community Delegates Membership to Core | [M1-05](M1-05-core-integration-contracts.md#membershipgateway), [M1-06](M1-06-authorization-design.md#role-permission-matrix), [Architecture Decisions](domains/M1-02-architecture-decisions.md#d-05-membership-ownership) |
 | [0016](../../decisions/0016-principal-as-unified-community-actor.md) | ADR-M1-004 | Principal as the Unified Community Actor | [M1-03](M1-03-domain-model.md#principalid-replaces-userid) |
 | [0017](../../decisions/0017-core-authorization-single-enforcement-point.md) | ADR-M1-005 | Core Authorization as the Single Enforcement Point | [M1-06](M1-06-authorization-design.md#capability-catalog), [M1-05](M1-05-core-integration-contracts.md#authorizationgateway) |
-| [0018](../../decisions/0018-community-owned-business-data-schema.md) | ADR-M1-006 | Community-Owned Business Data Schema | [M1-04](M1-04-database-design.md#tenant-isolation-and-privileges) |
+| [0018](../../decisions/0018-community-owned-business-data-schema.md) | ADR-M1-006 | Community-Owned Business Data Schema | [M1-04](M1-04-database-design.md#tenant-isolation-and-privileges), [Domain Ownership](domains/M1-02-domain-ownership.md#community-schema-tables) |
 | [0019](../../decisions/0019-separate-topic-post-comment-aggregates.md) | ADR-M1-007 | Separate Topic, Post and Comment Aggregates | [M1-03](M1-03-domain-model.md#topic-and-initial-post-creation) |
 | [0020](../../decisions/0020-bounded-community-settings-model.md) | ADR-M1-008 | Bounded Community Settings Model | [M1-04](M1-04-database-design.md#communitysettings-jsonb-constraints-and-evolution) |
 | [0021](../../decisions/0021-postgresql-composite-ownership-constraints.md) | ADR-M1-009 | PostgreSQL Composite Ownership Constraints | [M1-04](M1-04-database-design.md#constraints-and-indexes), [M1-04](M1-04-database-design.md#lock-ordering-and-concurrency) |
-| [0022](../../decisions/0022-community-events-via-core-outbox.md) | ADR-M1-010 | Community Events via Core Outbox | [M1-07](M1-07-domain-events.md#event-catalog) |
-| [0023](../../decisions/0023-community-modular-monolith-boundary.md) | ADR-M1-011 | Community Modular Monolith Boundary | [M1-02](M1-02-domain-boundary.md#future-rust-crate-mapping), [M1-05](M1-05-core-integration-contracts.md#transaction-boundary) |
-| [0024](../../decisions/0024-defer-plugin-runtime-in-community-m1.md) | ADR-M1-012 | Defer Plugin Runtime in Community M1 | [M1-02](M1-02-domain-boundary.md#future-rust-crate-mapping), [M1-10](M1-10-architecture-review.md#owner-decision-traceability) |
+| [0022](../../decisions/0022-community-events-via-core-outbox.md) | ADR-M1-010 | Community Events via Core Outbox | [M1-07](M1-07-domain-events.md#event-catalog), [Context Map](domains/M1-02-context-map.md#synchronous-and-asynchronous-boundary) |
+| [0023](../../decisions/0023-community-modular-monolith-boundary.md) | ADR-M1-011 | Community Modular Monolith Boundary | [M1-02](M1-02-domain-boundary.md#future-rust-crate-mapping), [Module Dependency Rules](domains/M1-02-module-dependency-rules.md#workspace-layer-mapping), [M1-05](M1-05-core-integration-contracts.md#transaction-boundary) |
+| [0024](../../decisions/0024-defer-plugin-runtime-in-community-m1.md) | ADR-M1-012 | Defer Plugin Runtime in Community M1 | [M1-02](M1-02-domain-boundary.md#future-rust-crate-mapping), [Architecture Decisions](domains/M1-02-architecture-decisions.md#d-11-plugin-boundary), [M1-10](M1-10-architecture-review.md#owner-decision-traceability) |
 
 ## Phase 2 milestone roadmap
 
 | Milestone | Name | Scope and exit condition |
 |---|---|---|
-| M1 | Community Domain Foundation | This baseline: 12 M1 design documents, 10 M1-01 audit volumes, 2 gap-analysis documents, 12 ADRs and guardrail sync; zero code. M1-01 acceptance decision `PASS WITH CONDITIONS`. Exit: independent review `APPROVE_READY` on frozen commit |
+| M1 | Community Domain Foundation | This baseline: 12 original M1 design documents, 7 M1-02 domain-boundary focused documents under `domains/`, 10 M1-01 audit volumes, 2 gap-analysis documents, 12 ADRs and guardrail sync; zero code. M1-01 acceptance decision `PASS WITH CONDITIONS`. Exit: independent review `APPROVE_READY` on frozen commit |
 | M2 | Community Core Implementation | Implement M2-00 Core prerequisites, `crates/domain-community`, `crates/kernel/src/community/`, `migrations/0006_community_schema.sql` and RLS verification; exit: PostgreSQL 19 RLS/mutation gate and domain/security tests green |
 | M3 | Community HTTP Contracts and Client Projection | Add Community OpenAPI paths, JSON Schema, fixtures, Rust DTOs and regenerated `@jixia/api-client`; exit: three-way differential and live differential green |
 | M4 | Interaction, Moderation and Notification Runtime | Implement reactions, follows, reports, moderation actions and in-community notifications through existing gateways and outbox consumers; exit: moderation and notification security scenarios green |

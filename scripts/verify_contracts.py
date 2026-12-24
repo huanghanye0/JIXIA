@@ -184,9 +184,43 @@ EXPECTED_PHASE2_M1_DOCS = [
     "docs/phase-2/m1/audits/M1-01-config-plugin-and-agent-audit.md",
     "docs/phase-2/m1/gap-analysis/M1-01-integration-gap-analysis.md",
     "docs/phase-2/m1/gap-analysis/M1-01-remediation-plan.md",
+    "docs/phase-2/m1/domains/M1-02-domain-overview.md",
+    "docs/phase-2/m1/domains/M1-02-core-boundary.md",
+    "docs/phase-2/m1/domains/M1-02-community-boundary.md",
+    "docs/phase-2/m1/domains/M1-02-domain-ownership.md",
+    "docs/phase-2/m1/domains/M1-02-context-map.md",
+    "docs/phase-2/m1/domains/M1-02-module-dependency-rules.md",
+    "docs/phase-2/m1/domains/M1-02-architecture-decisions.md",
 ]
 
 M1_FINAL_REPORT = "docs/phase-2/m1/M1-01-core-implementation-audit.md"
+
+M1_02_INDEX_DOC = "docs/phase-2/m1/M1-02-domain-boundary.md"
+M1_02_ARCHITECTURE_DECISIONS_DOC = (
+    "docs/phase-2/m1/domains/M1-02-architecture-decisions.md"
+)
+M1_02_DOMAIN_DOCS = (
+    "docs/phase-2/m1/domains/M1-02-domain-overview.md",
+    "docs/phase-2/m1/domains/M1-02-core-boundary.md",
+    "docs/phase-2/m1/domains/M1-02-community-boundary.md",
+    "docs/phase-2/m1/domains/M1-02-domain-ownership.md",
+    "docs/phase-2/m1/domains/M1-02-context-map.md",
+    "docs/phase-2/m1/domains/M1-02-module-dependency-rules.md",
+    "docs/phase-2/m1/domains/M1-02-architecture-decisions.md",
+)
+M1_02_REQUIRED_ANCHORS = (
+    "bounded-context-definition",
+    "inter-module-communication-matrix",
+    "future-rust-crate-mapping",
+)
+M1_02_DECISION_FIELDS = (
+    "Decision",
+    "Context",
+    "Rationale",
+    "Alternatives",
+    "Consequences",
+    "Status",
+)
 
 EXPECTED_M1_AUDIT_DOCS = [
     doc
@@ -723,6 +757,48 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
         for doc in EXPECTED_M1_AUDIT_DOCS:
             if doc not in report_links:
                 failures.append(f"{M1_FINAL_REPORT} missing link to {doc}")
+
+    m1_02_index = ROOT / M1_02_INDEX_DOC
+    if m1_02_index.is_file():
+        index_links = {rel(path) for path in link_map.get(M1_02_INDEX_DOC, set())}
+        for doc in M1_02_DOMAIN_DOCS:
+            if doc not in index_links:
+                failures.append(f"{M1_02_INDEX_DOC} missing link to {doc}")
+        index_headings = markdown_headings(m1_02_index)
+        for anchor in M1_02_REQUIRED_ANCHORS:
+            if anchor not in index_headings:
+                failures.append(
+                    f"{M1_02_INDEX_DOC} missing required heading anchor #{anchor}"
+                )
+
+    decisions_doc = ROOT / M1_02_ARCHITECTURE_DECISIONS_DOC
+    if decisions_doc.is_file():
+        decisions_text = decisions_doc.read_text(encoding="utf-8")
+        decision_matches = list(
+            re.finditer(r"^###\s+(D-\d{2})\b.*$", decisions_text, re.MULTILINE)
+        )
+        decision_ids = {match.group(1) for match in decision_matches}
+        for number in range(1, 15):
+            decision_id = f"D-{number:02d}"
+            if decision_id not in decision_ids:
+                failures.append(
+                    f"{M1_02_ARCHITECTURE_DECISIONS_DOC} missing decision heading {decision_id}"
+                )
+        for index, match in enumerate(decision_matches):
+            decision_id = match.group(1)
+            start = match.start()
+            end = (
+                decision_matches[index + 1].start()
+                if index + 1 < len(decision_matches)
+                else len(decisions_text)
+            )
+            section = decisions_text[start:end]
+            for field in M1_02_DECISION_FIELDS:
+                if not re.search(rf"\*\*{field}:\*\*", section):
+                    failures.append(
+                        f"{M1_02_ARCHITECTURE_DECISIONS_DOC} {decision_id} "
+                        f"missing required field: {field}"
+                    )
 
     required_adr_sections = ["Status", "Context", "Decision", "Consequences", "Evidence", "Alternatives"]
     for adr in ADR_FILES[2:]:
