@@ -176,7 +176,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Code Evidence | `crates/kernel/src/pdp.rs:208-245` loads tenant-admin state, organization role and active space membership into `StructuralContext`; `crates/domain-authz/src/structural.rs:103-149` derives the structural capability set |
 | Database Evidence | `core.organization_memberships`, `core.space_memberships`, `core.roles`, `core.principal_role_assignments`, `core.delegation_grants` |
 | Test Evidence | `crates/domain-authz/tests/pbt.rs` property `pbt_wave2_structural_capability_scope_laws` passes locally with 1,000 cases |
-| Findings | A principal's authorization context is complete for tenant, organization and space scopes today. |
+| Findings | A principal's authorization context is complete for tenant, organization and space scopes at the audited baseline. |
 | Risk Analysis | Medium. The explicit RBAC lookup does not require an active space membership row, so a removed member could retain role-derived capabilities. This is a Phase 2 entry condition, recorded as GAP-006, and it is not exploitable through any Phase 1 route because Phase 1 has no role-revocation path that leaves an assignment behind. |
 | Impact on Community Domain | Community member removal depends on this join; it must be hardened in M2-00 P4 before Community membership management ships. |
 | Recommended Action | Add the active-membership join in the space-scope explicit RBAC query and cover it with a negative test (GAP-006). |

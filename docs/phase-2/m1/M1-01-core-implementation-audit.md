@@ -42,7 +42,7 @@ the audit found no gap there.
 
 The decision is `PASS WITH CONDITIONS` because no unresolved P0 issue blocks
 Community, while a recorded and approved set of follow-up items remains: five
-P2 records are deferred, and seven gap records are already resolved.
+P2 records are deferred, and six gap records are already resolved.
 
 Module status summary across the 17 modules: 8 `Verified`, 7 `Partial`, 1
 `Implemented` and 1 `Not Applicable`. No module is `Missing`, `Inconsistent` or
@@ -338,7 +338,7 @@ Seventeen gap records, full cards in the
 | GAP-008 | Outbox | `correlation_id` not request-scoped | P1 | Pending | G-09 | P3 |
 | GAP-009 | Audit Log | `resource_id` null for non-`resource` kinds | P2 | Pending | G-08 | - |
 | GAP-010 | Database | Manual registration of the future Community migration | P2 | Pending | - | - |
-| GAP-011 | API Contracts | Gateways are functions, not traits | P1 | Resolved | G-05 | P1 dependency |
+| GAP-011 | API Contracts | Gateways are functions, not traits | P1 | Pending | G-05 | P1 dependency |
 | GAP-012 | Testing | Guardrail suite copies the repository per case | P2 | Pending | - | - |
 | GAP-013 | Configuration | No gap found | None | Resolved | - | - |
 | GAP-014 | Plugin Foundation | Deferred by ADR 0024 | P2 | Resolved | - | - |
@@ -347,7 +347,7 @@ Seventeen gap records, full cards in the
 | GAP-017 | Documentation and guardrails | Milestone documentation and guardrail growth | P2 | Resolved | G-06, G-10 | - |
 
 Counts: 17 gap records, 3 `P0 (M2 entry gate)`, 3 `P1`, 7 `P2`, 4 with no
-priority, 7 `Resolved` and 10 `Pending`.
+priority, 6 `Resolved` and 11 `Pending`.
 
 ## 11. P0 Blockers
 
@@ -568,7 +568,7 @@ prerequisite arrives with its own integration and negative tests.
 
 ## 17. M1-01 Acceptance Decision
 
-# `PASS WITH CONDITIONS`
+**`PASS WITH CONDITIONS`**
 
 Definition applied, from `JIXIA-M1-01` section 22: no risk blocks the Community
 core implementation, and remaining items are recorded and approved as follow-up

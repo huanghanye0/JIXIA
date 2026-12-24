@@ -242,7 +242,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Code Evidence | Core exposes concrete public service functions (`crates/kernel/src/space_service.rs:360,472,508,621`; `crates/kernel/src/resource_service.rs:195,279,416,463`) and `TenantContext` (`crates/kernel-boundary/src/lib.rs:80-100`), but no port traits and no shared-transaction entry points |
 | Database Evidence | Not applicable to this item |
 | Test Evidence | Unit, property and HTTP tests exercise the concrete functions; no contract test targets a port trait because none exists |
-| Findings | Eight of the ten logical gateways named in contract section 15.2 exist as behaviour but not as a stable typed contract. Only `TenantContextProvider` exists as a reusable type today. |
+| Findings | Eight of the ten logical gateways named in contract section 15.2 exist as behaviour but not as a stable typed contract. Only `TenantContextProvider` exists as a reusable type at the audited baseline. |
 | Risk Analysis | Medium. Without an interface contract, Community would bind to concrete kernel functions and could drift when Core internals change. |
 | Impact on Community Domain | Community cannot yet compile against a frozen integration surface. M1-05 defines the eight port traits; implementing them is part of M2-00 P1. |
 | Recommended Action | Land the M1-05 port traits with the M2-00 P1 helpers in one pull request; add contract tests per trait. See GAP-004 and GAP-011. |

@@ -159,9 +159,9 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Audit Status | Partial |
 | Evidence Level | E2 |
 | Code Evidence | `EntityType` is a closed enum with 15 variants and `EventOperation` is closed with 5 (`crates/contracts/src/events.rs:11-37`); neither contains a Community variant, and `AnyEntityId` accepts only the 19 existing prefixes (`crates/contracts/src/id.rs:322-329`) |
-| Database Evidence | `event_type` is an open two-segment string, so the database would accept a Community event type today |
+| Database Evidence | `event_type` is an open two-segment string, so the database would accept a Community event type at the audited baseline |
 | Test Evidence | No Community event exists to test; the rejection is structural rather than behavioural |
-| Findings | The storage layer and the envelope could carry 15 Community event types today, but the typed contract would reject them because `EntityType`, `EventOperation` and `AnyEntityId` are closed. |
+| Findings | The storage layer and the envelope could carry 15 Community event types at the audited baseline, but the typed contract would reject them because `EntityType`, `EventOperation` and `AnyEntityId` are closed. |
 | Risk Analysis | Medium. A Community producer added before M2-00 P2 would dead-letter its own events. Registered as GAP-007 and GAP-008. |
 | Impact on Community Domain | The 15 M1 Community events require the M2-00 P2 enum, identifier and cursor extensions before they can be emitted. |
 | Recommended Action | Extend `EntityType`, `EventOperation`, `AnyEntityId` and `CursorEntity` in one M2-00 P2 change, with schema, fixture, Zod and OpenAPI updates and zero-drift differential. |

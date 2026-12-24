@@ -57,7 +57,7 @@ section 10 of the [final audit report](M1-01-core-implementation-audit.md#10-int
 | G-02 | [GAP-007](gap-analysis/M1-01-integration-gap-analysis.md#gap-007-community-event-identifier-and-cursor-extensions) | P2 | Pending, contract extension |
 | G-03 | [GAP-005](gap-analysis/M1-01-integration-gap-analysis.md#gap-005-role-assignment-revocation-and-active-membership-rbac) | P4 | Pending, grant and PDP join |
 | G-04 | [GAP-004](gap-analysis/M1-01-integration-gap-analysis.md#gap-004-shared-transaction-core-services-and-space-binding-proof) | P1 | Pending, helper extraction |
-| G-05 | [GAP-011](gap-analysis/M1-01-integration-gap-analysis.md#gap-011-published-core-gateways-as-port-traits) | P1 dependency | Resolved as a contract |
+| G-05 | [GAP-011](gap-analysis/M1-01-integration-gap-analysis.md#gap-011-published-core-gateways-as-port-traits) | P1 dependency | Envelope contract resolved; trait implementation pending |
 | G-06 | [GAP-017](gap-analysis/M1-01-integration-gap-analysis.md#gap-017-documentation-and-guardrail-maintenance) | - | Resolved, guardrail-enforced |
 | G-07 | [GAP-004](gap-analysis/M1-01-integration-gap-analysis.md#gap-004-shared-transaction-core-services-and-space-binding-proof) | P1 | Pending, binding trigger |
 | G-08 | [GAP-009](gap-analysis/M1-01-integration-gap-analysis.md#gap-009-audit-projection-for-non-resource-kinds) | - | Pending, P2 deferred |

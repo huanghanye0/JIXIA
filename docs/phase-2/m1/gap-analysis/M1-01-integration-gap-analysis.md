@@ -36,7 +36,7 @@ collapsed into a claim of Phase 1 P0 vulnerabilities.
 | GAP-008 | Outbox | `correlation_id` is generated at write points instead of being request-scoped | P1 | Pending | G-09 | P3 |
 | GAP-009 | Audit Log | The audit projection returns `null` `resource_id` for non-`resource` kinds | P2 | Pending | G-08 | - |
 | GAP-010 | Database | The explicit migration registry requires manual registration of the future `0006_community_schema.sql` | P2 | Pending | - | - |
-| GAP-011 | API Contracts | Eight of the ten logical gateways exist as concrete functions rather than published port traits | P1 | Resolved | G-05 | P1 dependency |
+| GAP-011 | API Contracts | Eight of the ten logical gateways exist as concrete functions rather than published port traits; the response envelope contract is resolved | P1 | Pending | G-05 | P1 dependency |
 | GAP-012 | Testing | The negative guardrail suite copies the full repository once per case and is slow | P2 | Pending | - | - |
 | GAP-013 | Configuration | No gap found; configuration is typed, bounded and secret-safe | None | Resolved | - | - |
 | GAP-014 | Plugin Foundation | Intentionally deferred by ADR 0024; zero plugin code | P2 | Resolved | - | - |
@@ -47,7 +47,7 @@ collapsed into a claim of Phase 1 P0 vulnerabilities.
 Counts: 17 gap records, 10 mapped `G` identifiers, 4 mapped `M2-00` groups.
 Priority distribution: 3 P0 entry gates, 3 P1, 7 P2, and 4 with no priority
 because those areas were resolved with no action. Status distribution: 10
-`Pending` and 7 `Resolved`.
+`Pending` and 6 `Resolved`.
 
 ## Gap records
 
@@ -259,7 +259,7 @@ because those areas were resolved with no action. Status distribution: 10
 | Title | Core exposes behaviour through concrete functions rather than published port traits |
 | Related Module | API Contracts |
 | Related Requirement | `JIXIA-M1-01` section 15.2, section 15.4 and section 15.5 |
-| Current Status | Design resolved in `M1-05`; implementation is part of the M2 entry gate |
+| Current Status | Open for the interface shape; the envelope contract question is resolved in `M1-08`; the trait implementation is part of the M2 entry gate |
 | Evidence | Source: ten logical gateways, one available as a reusable type (`crates/kernel-boundary/src/lib.rs:80-100`) and nine as concrete functions (`crates/kernel/src/{identity_service,space_service,resource_service,membership_service,pdp,audit,outbox}.rs`). Database: not applicable. Tests: behavioural coverage exists; no trait contract test exists |
 | Expected Behavior | A consuming bounded context compiles against eight port traits plus the tenant context provider, with error types and transaction rules fixed by the trait |
 | Actual Behavior | A consumer binds to concrete kernel functions |
@@ -269,9 +269,9 @@ because those areas were resolved with no action. Status distribution: 10
 | Recommended Solution | Publish the eight `M1-05` traits together with the GAP-004 helpers and add one contract test per trait. The response envelope, error codes, pagination and idempotency shape are already resolved by `M1-08`, which is why this record is `Resolved` at the design level |
 | Required ADR | No. ADR 0006, ADR 0017 and ADR 0023 own this area |
 | Acceptance Criteria | Every trait has a kernel implementation and a contract test; no consuming crate references a concrete service function directly |
-| Status | Resolved |
+| Status | Pending |
 
-This record is `Resolved` for the contract question that `G-05` raised: the
+This record is pending for the interface shape; the contract question that `G-05` raised is resolved: the
 error envelope, code set, pagination and idempotency shape. The remaining
 implementation work is owned by GAP-004 so that a single record owns the
 transaction helper change.

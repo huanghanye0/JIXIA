@@ -165,7 +165,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Code Evidence | Core exposes public service functions with typed DTOs, and the SQLx wrapper is confined to `jixia-kernel`; there is no published trait surface for eight of the ten logical gateways |
 | Database Evidence | Not applicable to this item |
 | Test Evidence | Existing tests target concrete functions; no trait contract test exists because no trait is published |
-| Findings | A consuming domain must today call concrete kernel functions, which exposes more than a port trait would. |
+| Findings | At the audited baseline a consuming domain must call concrete kernel functions, which exposes more than a port trait would. |
 | Risk Analysis | Medium. Binding to concrete functions makes the integration surface wider than necessary and harder to freeze. |
 | Impact on Community Domain | Community should compile against the M1-05 traits, not against kernel internals. |
 | Recommended Action | Publish the eight M1-05 port traits with the M2-00 P1 helpers and add one contract test per trait (GAP-011 and GAP-004). |
@@ -181,7 +181,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Target | Contract section 15.2: the ten logical gateways |
 | Audit Status | Partial |
 | Evidence Level | E1 |
-| Code Evidence | See the gateway table below; behaviour exists for all ten, and one is a reusable type today |
+| Code Evidence | See the gateway table below; behaviour exists for all ten, and one is a reusable type at the audited baseline |
 | Database Evidence | Not applicable to this item |
 | Test Evidence | Behavioural coverage exists per gateway through HTTP and property tests; interface coverage does not exist for nine of the ten |
 | Findings | Eight of the ten gateways are implemented as concrete functions with no port trait, one is a fully reusable type, and one is available only through the broad `PgTenantTx` transaction handle. |

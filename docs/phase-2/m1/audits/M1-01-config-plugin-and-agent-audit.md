@@ -241,7 +241,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Code Evidence | Audit rows carry `actor_principal_id` and the read path returns `actor_kind` (`crates/kernel/src/audit_service.rs:49-62`); approval paths write `RequireApprovalAudit` (`crates/kernel/src/audit.rs:20`) |
 | Database Evidence | `core.audit_logs` plus `runtime.approval_requests` |
 | Test Evidence | `apps/server/tests/wave2_pr2_http.rs` approval matrix passes against PostgreSQL 19 locally; the W4 run reported `audit_conservation=true` |
-| Findings | Agent actions are auditable today even without a runtime, because the principal kind is part of the audit projection. |
+| Findings | Agent actions are auditable at the audited baseline even without a runtime, because the principal kind is part of the audit projection. |
 | Risk Analysis | Low. |
 | Impact on Community Domain | Community moderation forensics can separate agent from human actions without new columns. |
 | Recommended Action | None. |
