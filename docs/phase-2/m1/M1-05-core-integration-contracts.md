@@ -224,9 +224,12 @@ pub trait SpaceGateway {
 
 Contract rules:
 
-- Every mutating gateway method takes `WriteAttribution`, which carries the
-  PDP-derived `delegated_by_principal_id` and the request `correlation_id`.
-  Implementations must not accept either value from a client request.
+- Every mutating `SpaceGateway`, `MembershipGateway`, `ResourceGateway`,
+  `AuditGateway` and `OutboxGateway` call takes `WriteAttribution` (the latter
+  two carry the correlation id on their own request structs), which carries
+  the PDP-derived `delegated_by_principal_id` and the request
+  `correlation_id`. Implementations must not accept either value from a
+  client request.
 - `create_space_in_tx` validates the organization through Core rules, inserts
   into `core.spaces`, inserts the default `core.space_configurations` row
   (`require_approval_for_high_risk = TRUE`, `allow_agent_autonomy = FALSE`)
