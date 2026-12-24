@@ -40,9 +40,10 @@ identical.
 
 ## Stage 1: Security and tenant isolation prerequisites
 
-Stage 1 covers the three `P0 (M2 entry gate)` records. They are not Phase 1
-security defects; Phase 1 has zero P0 security or tenant-isolation
-vulnerabilities. They are the security-relevant prerequisites that cannot be
+Stage 1 covers the three `P0 (M2 entry gate)` records; Stage 1.1 also carries
+the `P1` port-trait publication, because it lands in the same pull request as the
+helpers. They are not Phase 1 security defects; Phase 1 has zero P0 security or
+tenant-isolation vulnerabilities. They are the security-relevant prerequisites that cannot be
 deferred past the first Community line of code.
 
 ### 1.1 P1 shared-transaction helpers and gateway traits (GAP-004, GAP-011)
