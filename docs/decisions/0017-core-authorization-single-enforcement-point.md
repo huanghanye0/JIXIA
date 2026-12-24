@@ -59,14 +59,18 @@ two-stage security trimming implemented by `BatchPdpEvaluator` and
   `community.report.review`, `community.moderation.execute` and
   `community.notification.read`.
 - Each capability registers a risk level and `denied_audit_action` consistent
-  with `CapabilitySpec` in `crates/domain-authz/src/catalog.rs:4-8,56-280`.
+  with `CapabilitySpec` in `crates/domain-authz/src/catalog.rs:4-8,56-282`.
+  M2-00 prerequisite P4 registers the 25 Community specs, adds
+  `community.profile.read` to `SPACE_READ_CAPABILITIES`, and scopes
+  `community.notification.read` to the recipient; role revocation also needs
+  the P4 `DELETE` grant on `core.principal_role_assignments`.
 - The PEP writes denial and `require_approval` audit rows through the dedicated
   `audit_pool` **before** returning the error. Community use cases must not
   write a second denial audit row. A `compile_fail` doctest in the future
   Community adapter crate must reject passing `DeniedAudit` into an allowed
   transaction path.
 - `Deny` maps to `403 FORBIDDEN`, except `Deny(SpaceDeleted)` which maps to
-  `404 NOT_FOUND` (`crates/kernel/src/pdp.rs:550-565`).
+  `404 NOT_FOUND` (`crates/kernel/src/pdp.rs:571-582`).
 - Every list endpoint uses two-stage security trimming: SQL tenant isolation
   and enumerable predicates at stage 1, then PDP allow filtering per candidate
   at stage 2. `next_cursor` is anchored to the last visible item only; hidden

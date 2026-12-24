@@ -43,17 +43,17 @@ global whitelist (`/healthz`, `/readyz`, `/api/v1/auth/login`,
 | 11 | `GET /api/v1/communities/{community_id}/topics` | List topics | `community.profile.read` | No | `cursor`, `limit` |
 | 12 | `POST /api/v1/communities/{community_id}/topics` | Create topic with initial post | `community.topic.create` | Yes | No |
 | 13 | `GET /api/v1/topics/{topic_id}` | Get topic | `community.profile.read` | No | No |
-| 14 | `PATCH /api/v1/topics/{topic_id}` | Update topic title/category | `community.topic.update` | Yes | No |
-| 15 | `DELETE /api/v1/topics/{topic_id}` | Soft-delete topic | `community.topic.delete` | Yes | No |
-| 16 | `POST /api/v1/topics/{topic_id}/transitions` | Publish/lock/unlock/hide/restore/delete topic | `community.topic.update`, `community.topic.lock`, `community.topic.pin`, `community.topic.delete` or `community.moderation.execute` | Yes | No |
+| 14 | `PATCH /api/v1/topics/{topic_id}` | Update topic title/category/pin flag | `community.topic.update` (and `community.topic.pin` for `is_pinned`) | Yes | No |
+| 15 | `DELETE /api/v1/topics/{topic_id}` | Soft-delete topic (`SoftDeleteRequest` body) | `community.topic.delete` | Yes | No |
+| 16 | `POST /api/v1/topics/{topic_id}/transitions` | Publish/lock/unlock/hide/restore/delete topic | `community.topic.update`, `community.topic.lock`, `community.topic.delete` or `community.moderation.execute` | Yes | No |
 | 17 | `GET /api/v1/topics/{topic_id}/posts` | List posts in topic | `community.profile.read` | No | `cursor`, `limit` |
 | 18 | `POST /api/v1/topics/{topic_id}/posts` | Create post | `community.post.create` | Yes | No |
 | 19 | `GET /api/v1/posts/{post_id}` | Get post | `community.profile.read` | No | No |
 | 20 | `PATCH /api/v1/posts/{post_id}` | Edit post | `community.post.update` | Yes | No |
-| 21 | `DELETE /api/v1/posts/{post_id}` | Soft-delete post | `community.post.delete` | Yes | No |
+| 21 | `DELETE /api/v1/posts/{post_id}` | Soft-delete post (`SoftDeleteRequest` body) | `community.post.delete` | Yes | No |
 | 22 | `GET /api/v1/posts/{post_id}/comments` | List comments | `community.profile.read` | No | `cursor`, `limit` |
 | 23 | `POST /api/v1/posts/{post_id}/comments` | Create comment or one-level reply | `community.comment.create` | Yes | No |
-| 24 | `DELETE /api/v1/comments/{comment_id}` | Soft-delete comment | `community.comment.delete` | Yes | No |
+| 24 | `DELETE /api/v1/comments/{comment_id}` | Soft-delete comment (`SoftDeleteRequest` body) | `community.comment.delete` | Yes | No |
 | 25 | `POST /api/v1/communities/{community_id}/reactions` | Add reaction | `community.reaction.create` | Yes | No |
 | 26 | `DELETE /api/v1/communities/{community_id}/reactions` | Remove reaction | `community.reaction.delete` | Yes | No |
 | 27 | `POST /api/v1/communities/{community_id}/follows` | Follow community/topic | `community.follow.manage` | Yes | No |
@@ -64,6 +64,26 @@ global whitelist (`/healthz`, `/readyz`, `/api/v1/auth/login`,
 | 32 | `POST /api/v1/communities/{community_id}/moderation-actions` | Execute moderation action | `community.moderation.execute` | Yes | No |
 | 33 | `GET /api/v1/notifications` | List recipient notifications | `community.notification.read` (recipient scoped) | No | `cursor`, `limit` |
 | 34 | `POST /api/v1/notifications/{notification_id}/read` | Mark notification read | `community.notification.read` (recipient scoped) | Yes | No |
+
+Member administration in v1 uses the frozen Core routes
+`GET/POST /api/v1/spaces/{space_id}/memberships` and
+`POST /api/v1/spaces/{space_id}/memberships/{membership_id}/transitions`
+(`apps/server/src/server.rs:144-147`), authorized by
+`membership.space.manage`. They are not duplicated under
+`/api/v1/communities/*` in v1; `community.member.manage` classifies the audit
+and role vocabulary for member administration, and dedicated Community member
+routes may wrap the same `MembershipGateway` in a later milestone. This keeps
+the Community catalog at 34 operations and the capability catalog at 25.
+
+Every soft-delete endpoint accepts `SoftDeleteRequest`; `deletion_reason` is
+required, 1 to 1000 characters, and must be non-empty so the database
+`*_soft_delete_check` constraints cannot be violated. A transition to
+`to_status = "deleted"` must carry the same non-empty `deletion_reason`.
+
+Pinning is not a `TopicStatus`: `is_pinned` is a boolean property changed
+through `PATCH /api/v1/topics/{topic_id}` requiring `community.topic.pin`, or
+through a `pin`/`unpin` moderation action. `/transitions` only accepts status
+targets from the Topic state machine.
 
 Catalog summary: 21 distinct paths and 34 operations. `GET /api/v1/communities`
 returns only Communities visible to the caller under stage 2 trimming; public
@@ -96,7 +116,7 @@ pub struct CommunityUpdateRequest {
     pub description: Option<String>,
     pub visibility: Option<Visibility>,
     pub settings: Option<CommunitySettings>,
-    pub version: i64,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,21 +136,29 @@ pub struct CommunityResponse {
     pub created_by_principal_id: PrincipalId,
     pub created_at: UtcTimestamp,
     pub updated_at: UtcTimestamp,
-    pub version: i64,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StateTransitionRequest {
-    pub status: String,
-    pub version: i64,
+pub struct CommunityStateTransitionRequest {
+    pub to_status: String,
+    pub version: u32,
+    pub deletion_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftDeleteRequest {
+    pub deletion_reason: String,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerTransferRequest {
     pub new_owner_principal_id: PrincipalId,
-    pub version: i64,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +172,15 @@ pub struct CategoryCreateRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CategoryUpdateRequest {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub sort_order: Option<i32>,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CategoryResponse {
     pub id: CategoryId,
     pub community_id: CommunityId,
@@ -151,7 +188,7 @@ pub struct CategoryResponse {
     pub name: String,
     pub sort_order: i32,
     pub status: CategoryStatus,
-    pub version: i64,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,8 +196,18 @@ pub struct CategoryResponse {
 pub struct TopicCreateRequest {
     pub category_id: CategoryId,
     pub title: String,
+    pub slug: Option<Slug>,
     pub content: String,
     pub content_format: ContentFormat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopicUpdateRequest {
+    pub title: Option<String>,
+    pub category_id: Option<CategoryId>,
+    pub is_pinned: Option<bool>,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,12 +218,30 @@ pub struct TopicResponse {
     pub category_id: CategoryId,
     pub author_principal_id: PrincipalId,
     pub title: String,
-    pub slug: String,
+    pub slug: Slug,
     pub initial_post_id: PostId,
     pub status: TopicStatus,
     pub is_pinned: bool,
     pub is_locked: bool,
-    pub version: i64,
+    pub reply_count: i64,
+    pub last_activity_at: UtcTimestamp,
+    pub created_at: UtcTimestamp,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostCreateRequest {
+    pub content: String,
+    pub content_format: ContentFormat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostUpdateRequest {
+    pub content: String,
+    pub content_format: ContentFormat,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,7 +257,7 @@ pub struct PostResponse {
     pub status: PostStatus,
     pub created_at: UtcTimestamp,
     pub edited_at: Option<UtcTimestamp>,
-    pub version: i64,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,14 +276,14 @@ pub struct CommentResponse {
     pub author_principal_id: PrincipalId,
     pub content: String,
     pub status: CommentStatus,
-    pub version: i64,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReactionRequest {
     pub target_type: ReactionTargetType,
-    pub target_id: UuidString,
+    pub target_id: AnyEntityId,
     pub reaction_type: ReactionType,
 }
 
@@ -226,14 +291,14 @@ pub struct ReactionRequest {
 #[serde(deny_unknown_fields)]
 pub struct FollowRequest {
     pub target_type: FollowTargetType,
-    pub target_id: UuidString,
+    pub target_id: AnyEntityId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportCreateRequest {
-    pub target_type: ReportTargetType,
-    pub target_id: UuidString,
+    pub target_type: ContentTargetType,
+    pub target_id: AnyEntityId,
     pub reason_code: ReportReasonCode,
     pub reason_detail: Option<String>,
 }
@@ -241,17 +306,31 @@ pub struct ReportCreateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportReviewRequest {
-    pub status: ReportStatus,
+    pub to_status: ReportStatus,
     pub resolution_note: Option<String>,
-    pub version: i64,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportResponse {
+    pub id: ReportId,
+    pub community_id: CommunityId,
+    pub target_type: ContentTargetType,
+    pub target_id: AnyEntityId,
+    pub reason_code: ReportReasonCode,
+    pub status: ReportStatus,
+    pub reviewed_by_principal_id: Option<PrincipalId>,
+    pub created_at: UtcTimestamp,
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModerationActionCreateRequest {
     pub report_id: Option<ReportId>,
-    pub target_type: ReportTargetType,
-    pub target_id: UuidString,
+    pub target_type: ContentTargetType,
+    pub target_id: AnyEntityId,
     pub action_type: ModerationActionType,
     pub reason: String,
 }
@@ -263,8 +342,8 @@ pub struct ModerationActionResponse {
     pub community_id: CommunityId,
     pub report_id: Option<ReportId>,
     pub actor_principal_id: PrincipalId,
-    pub target_type: ReportTargetType,
-    pub target_id: UuidString,
+    pub target_type: ContentTargetType,
+    pub target_id: AnyEntityId,
     pub action_type: ModerationActionType,
     pub created_at: UtcTimestamp,
 }
@@ -275,8 +354,8 @@ pub struct NotificationResponse {
     pub id: NotificationId,
     pub community_id: CommunityId,
     pub notification_type: String,
-    pub target_type: String,
-    pub target_id: UuidString,
+    pub target_type: NotificationTargetType,
+    pub target_id: AnyEntityId,
     pub is_read: bool,
     pub read_at: Option<UtcTimestamp>,
     pub created_at: UtcTimestamp,
@@ -303,19 +382,19 @@ drift:
 
 | Layer | Rule |
 |---|---|
-| OpenAPI 3.1 | Every request/response schema is an object with `additionalProperties: false`; no free-form maps except `CommunitySettings` which has a strict object schema with `additionalProperties: false` |
+| OpenAPI 3.1 | Every request/response schema is an object with `additionalProperties: false`; no free-form maps except `CommunitySettings` which has a strict object schema with `additionalProperties: false`. Status transitions use `to_status` (the Phase 1 `StateTransitionRequest` field name) in a Community-specific DTO, never a second same-named `StateTransitionRequest` |
 | JSON Schema Draft 2020-12 | Strict schemas and fixtures under `contracts/schemas/v1/`; valid, invalid and boundary cases cover unknown fields and bounds |
 | Rust DTOs | Every struct uses `#[serde(deny_unknown_fields)]`; identifiers use typed newtypes; timestamps use `UtcTimestamp`; unknown enum variants fail deserialization |
 | Query extractor | Unknown query parameters return `400 VALIDATION_FAILED`; duplicate `cursor`/`limit` return `400 VALIDATION_FAILED` (`apps/server/src/extract.rs:85-125`) |
 | Request body | Unknown JSON fields return `400 VALIDATION_FAILED`; wrong media type returns `400 VALIDATION_FAILED` |
 | Generated TypeScript | `@jixia/api-client` generated Zod schemas are wrapped with `.strict()`; no `@ts-ignore`, `any` or UI framework dependencies |
-| State input | Status strings are validated against the six Community state machines; illegal transitions return `409 INVALID_STATE_TRANSITION` |
+| State input | `to_status` values are validated against the six Community state machines; illegal transitions return `409 INVALID_STATE_TRANSITION`. `to_status = "deleted"` and every `SoftDeleteRequest` require a 1-to-1000-character `deletion_reason` |
 
 Request sizes and lengths must follow M1-03 invariants:
 `name` 1 to 200, `description` 0 to 2000, `title` 1 to 300, post content 1 to
 100,000, comment content 1 to 20,000, report detail 0 to 2000, moderation
-reason 1 to 1000, slugs matching the lowercase hyphen pattern with length 1 to
-64.
+reason 1 to 1000, deletion reasons 1 to 1000, slugs matching the lowercase
+hyphen pattern with length 1 to 64.
 
 ## Pagination and idempotency
 

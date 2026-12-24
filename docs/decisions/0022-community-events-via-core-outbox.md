@@ -58,8 +58,8 @@ Phase 1 strictness.
   Phase 1, M2-00 must extend them before any Community event is written:
   `EntityType` gains `Community`, `Category`, `Topic`, `Post`, `Comment`,
   `Reaction`, `Follow`, `Attachment`, `Report`, `ModerationAction` and
-  `Notification`; `EventOperation` gains `Published`, `Edited`, `Locked`,
-  `Hidden`, `Pinned` or equivalent mapped variants; `AnyEntityId` gains the 11
+  `Notification`; `EventOperation` gains `Published`, `Edited`, `Locked` and
+  `Added`, bringing the enum to 9 variants; `AnyEntityId` gains the 11
   Community prefixes. `EventPayload` remains strict and additive payload
   fields, if any, require a versioned envelope extension rather than unknown
   keys.

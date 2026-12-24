@@ -24,9 +24,10 @@ Verified before M1 edits against the frozen baseline working tree:
 - `Cargo.toml:50-55` sets workspace lints `unsafe_code = "forbid"` and
   `unused_must_use = "deny"`; `rust-toolchain.toml:1-3` pins `stable` with
   `rustfmt` and `clippy`.
-- `deny.toml:1-28` bans `chrono` globally and restricts `sqlx`/`jiff-sqlx` to
-  `jixia-kernel`, `axum` to `jixia-server`, and `tokio` to an explicit wrapper
-  allowlist (`deny.toml:5-11`).
+- `deny.toml:1-28` bans `chrono` globally and restricts `sqlx` to
+  `jixia-kernel` with the `jiff-sqlx` adapter exception (`deny.toml:7`),
+  `jiff-sqlx` to `jixia-kernel` (`deny.toml:8`), `axum` to `jixia-server`, and
+  `tokio` to an explicit wrapper allowlist (`deny.toml:5-11`).
 - `package.json:1-6` and `pnpm-workspace.yaml:1-4` define the single pnpm
   package scope `packages/*`, currently `packages/api-client` with generated
   OpenAPI types and strict Zod v4 schemas.
@@ -50,7 +51,10 @@ Verified before M1 edits against the frozen baseline working tree:
   (lines 118-134) and `wave0-runtime-integration` (lines 136-211). All use
   PostgreSQL `postgres:19-alpine3.25` where applicable and manual SHA-256
   checkout.
-- **Static guardrails:** `scripts/verify_contracts.py` locks:
+- **Static guardrails:** `scripts/verify_contracts.py` locks the following
+  symbols. Line numbers in this audit refer to the **post-M1 guardrail sync**
+  tree (the tree produced by this PR); on the frozen baseline
+  `cfb903b9` the symbols after the ADR list are 27 lines lower.
   - 17 exact `core` tables (`EXPECTED_TABLES`, line 19) and zero `public`
     tables;
   - 19 ID prefixes (`EXPECTED_PREFIXES`, line 39);
@@ -83,7 +87,7 @@ Verified before M1 edits against the frozen baseline working tree:
   sets `app.current_tenant_id` transaction-locally and verifies it
   (`crates/kernel/src/tenant_tx.rs:108-127`).
 - Authentication derives tenant and actor from the session token, never from
-  `X-Tenant-Id` (`apps/server/src/middleware.rs:24-56`).
+  `X-Tenant-Id` (`apps/server/src/middleware.rs:26-46`).
 
 ### Organization
 
@@ -217,8 +221,8 @@ Verified before M1 edits against the frozen baseline working tree:
 |---|---|---|---|---|---|
 | G-01 | Capability naming | Two-segment actions such as `community.read` | `CapabilityId` and DB CHECK require three lowercase segments (`crates/contracts/src/primitives.rs:73-82`, `contracts/database/v1/core-schema.sql:180,243`) | Blocker | 25 capabilities use `community.<resource>.<verb>`; two-segment names appear only in a mapping column in M1-06 |
 | G-02 | Outbox event naming and payload | PascalCase events such as `CommunityCreated` with rich payload | `core.outbox_events.event_type` requires two-segment snake_case (`contracts/database/v1/core-schema.sql:413`); `EventPayload` is strict with only `{entity_type, entity_id, operation}` and closed enums (`crates/contracts/src/events.rs:9-45`) | Blocker | 15 events use two-segment snake_case; M2-00 extends `EntityType`, `EventOperation`, `AnyEntityId`; payload stays strict |
-| G-03 | Membership roles | Community roles on `core.space_memberships` | That table has no role column (`contracts/database/v1/core-schema.sql:148-170`); roles live in `core.roles` + `core.principal_role_assignments` (`contracts/database/v1/core-schema.sql:213-302`) | Blocker | Membership stays in Core; four Community roles become Space-scoped `core.roles` plus assignments |
-| G-04 | Shared transaction and SQLx wrappers | Domain and infrastructure share one transaction directly | `sqlx` wrapper locked to `jixia-kernel` (`deny.toml:5-11`); `PgTenantTx::executor` is `pub(crate)` (`crates/kernel/src/tenant_tx.rs:140`); `create_space` and `create_resource` open their own transactions (`crates/kernel/src/space_service.rs:360`, `crates/kernel/src/resource_service.rs:279`) | Blocker | IO-free `crates/domain-community`; SQLx adapters in `crates/kernel/src/community/`; M2-00 extracts `*_in_tx` helpers |
+| G-03 | Membership roles | Community roles on `core.space_memberships` | That table has no role column (`contracts/database/v1/core-schema.sql:148-170`); roles live in `core.roles` + `core.principal_role_assignments` (`contracts/database/v1/core-schema.sql:213-302`) | Blocker | Membership stays in Core; four Community roles become Space-scoped `core.roles` plus assignments; `jixia_app` gains a M2-00 `DELETE` grant on `core.principal_role_assignments`, and the PDP counts Space assignments only for active memberships |
+| G-04 | Shared transaction and SQLx wrappers | Domain and infrastructure share one transaction directly | `sqlx` wrapper locked to `jixia-kernel` (`deny.toml:5-11`); `PgTenantTx::executor` is `pub(crate)` (`crates/kernel/src/tenant_tx.rs:140`); `create_space` and `create_resource` open their own transactions (`crates/kernel/src/space_service.rs:360`, `crates/kernel/src/resource_service.rs:279`) | Blocker | IO-free `crates/domain-community`; SQLx adapters in `crates/kernel/src/community/`; M2-00 extracts `space_service`, `resource_service`, `membership_service` and `rbac_service` `*_in_tx` helpers |
 | G-05 | Error envelope, codes and pagination | `{data, meta}`, `has_more`, custom error envelopes and domain error codes | Phase 1 uses RFC 9457 `Problem` (`crates/contracts/src/http_dto.rs:38-54`), 10 frozen `ErrorCode`s (lines 14-27), `ListResponse { items, next_cursor? }` (`crates/contracts/src/pagination.rs:255-261`) and `Idempotency-Key` | Blocker | M1-08 maps 19 business errors to `{status, code, type}` over the 10 frozen codes and defines keyset `next_cursor` |
 | G-06 | Language, ADR numbering and template | Chinese docs and standalone `ADR-M1-*` sequence | Zero CJK enforced by `scripts/verify_contracts.py:537-555`; ADRs are sequential under `docs/decisions/` with six mandatory sections | High | 100 percent English docs; ADRs `0013` to `0024` with `M1 Reference` and `Related ADRs`; `docs/decisions/README.md` updated |
 | G-07 | Space discriminator | `kind` or `space_type` on `core.spaces` | `core.spaces` has no such column and `core` is frozen at 17 tables (`contracts/database/v1/core-schema.sql:124-140`) | Medium | `community.communities.space_id` with `UNIQUE (tenant_id, space_id)` and composite FK; Space is not altered |
@@ -234,11 +238,16 @@ M1 only documents them and makes no code change.
 1. **Shared-transaction Core service helpers:**
    - Extract
      `space_service::{create_space_in_tx, update_space_visibility_in_tx,
-     transition_space_in_tx}` and
-     `resource_service::register_resource_in_tx` accepting
+     transition_space_in_tx}`,
+     `resource_service::{register_resource_in_tx, update_resource_status_in_tx}`,
+     `membership_service::{ensure_active_membership_in_tx, leave_space_in_tx}`
+     and `rbac_service::{ensure_space_role_in_tx, bind_role_permissions_in_tx,
+     assign_space_role_in_tx, revoke_role_assignment_in_tx}` accepting
      `&mut PgTenantTx<'_>` inside `jixia-kernel` while keeping
      `PgTenantTx::executor` `pub(crate)` and keeping `deny.toml` wrappers
-     unchanged.
+     unchanged. `create_space_in_tx` also inserts the default
+     `core.space_configurations` row; helpers are pure persistence and do not
+     write audit or outbox rows.
    - Existing public service functions must delegate to the helpers so Phase 1
      HTTP behavior, audit and outbox rows remain identical.
    - Contract drafts: [M1-05 P1](M1-05-core-integration-contracts.md#p1-shared-transaction-core-services).
@@ -267,7 +276,26 @@ M1 only documents them and makes no code change.
      paths.
    - Contract drafts: [M1-05 P3](M1-05-core-integration-contracts.md#p3-correlation-identifier-propagation).
 
-Acceptance for all three prerequisites is recorded in
+4. **Authorization and role plumbing:**
+   - Add the M2-00 migration grant
+     `GRANT DELETE ON core.principal_role_assignments TO jixia_app;` and
+     assert it in `verify-rls.sql`. Without it `revoke_space_role`, member
+     removal and the owner-transfer demotion fail with SQLSTATE `42501`.
+   - Harden the PDP space-scope explicit RBAC lookup so
+     `core.principal_role_assignments` counts only while the matching
+     `core.space_memberships.status = 'active'`; otherwise a removed member
+     keeps the role capabilities.
+   - Register the 25 three-segment Community capabilities in
+     `crates/domain-authz/src/catalog.rs` and add `community.profile.read` to
+     the public-Space/active-member structural read set; scope
+     `community.notification.read` to the recipient.
+   - Bind the registered capabilities to the four `community_*` roles through
+     `core.permissions` and `core.role_permissions` in the same transaction
+     that creates the roles.
+   - Contract drafts:
+     [M1-05 P4](M1-05-core-integration-contracts.md#p4-authorization-and-role-plumbing).
+
+Acceptance for all four prerequisite groups is recorded in
 [M1-10 Architecture Review](M1-10-architecture-review.md#m2-00-prerequisite-risk-list):
 existing Phase 1 tests remain green, no Phase 1 lock is weakened, and each
 prerequisite arrives with its own integration and negative tests.

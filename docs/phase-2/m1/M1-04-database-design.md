@@ -88,6 +88,30 @@ CREATE TABLE community.communities (
     jsonb_typeof(settings) = 'object'
     AND settings ? 'schema_version'
     AND settings->>'schema_version' = '1'
+    AND (
+      NOT (settings ? 'max_attachment_size_bytes')
+      OR (
+        jsonb_typeof(settings->'max_attachment_size_bytes') = 'number'
+        AND (settings->>'max_attachment_size_bytes') ~ '^[0-9]+$'
+        AND (settings->>'max_attachment_size_bytes')::numeric BETWEEN 1 AND 67108864
+      )
+    )
+    AND (
+      NOT (settings ? 'max_attachments_per_post')
+      OR (
+        jsonb_typeof(settings->'max_attachments_per_post') = 'number'
+        AND (settings->>'max_attachments_per_post') ~ '^[0-9]+$'
+        AND (settings->>'max_attachments_per_post')::numeric BETWEEN 1 AND 20
+      )
+    )
+  ),
+  CONSTRAINT communities_public_read_visibility_check CHECK (
+    visibility = 'public'
+    OR jsonb_typeof(settings->'allow_public_read') IS DISTINCT FROM 'boolean'
+    OR settings->'allow_public_read' = 'false'::jsonb
+  ),
+  CONSTRAINT communities_deletion_reason_check CHECK (
+    deletion_reason IS NULL OR length(deletion_reason) BETWEEN 1 AND 1000
   ),
   CONSTRAINT communities_soft_delete_check CHECK (
     (status = 'deleted'
@@ -105,10 +129,35 @@ CREATE UNIQUE INDEX uq_community_slug
   ON community.communities (tenant_id, slug);
 CREATE INDEX communities_tenant_org_status_idx
   ON community.communities (tenant_id, organization_id, status);
-CREATE INDEX communities_tenant_space_idx
-  ON community.communities (tenant_id, space_id);
-CREATE INDEX communities_tenant_status_idx
-  ON community.communities (tenant_id, status);
+CREATE INDEX communities_tenant_status_id_idx
+  ON community.communities (tenant_id, status, id DESC);
+
+-- Cross-organization binding guard. core.spaces has no
+-- UNIQUE (tenant_id, organization_id, id), so the two independent foreign keys
+-- cannot prove that communities.organization_id equals the bound space's
+-- organization. This trigger enforces it and is also checked by SpaceGateway.
+CREATE FUNCTION community.enforce_community_space_organization() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+      FROM core.spaces s
+     WHERE s.tenant_id = NEW.tenant_id
+       AND s.id = NEW.space_id
+       AND s.organization_id = NEW.organization_id
+  ) THEN
+    RAISE EXCEPTION 'community space must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER communities_space_organization_check
+  BEFORE INSERT OR UPDATE OF organization_id, space_id ON community.communities
+  FOR EACH ROW EXECUTE FUNCTION community.enforce_community_space_organization();
 
 -- 2. community.categories
 CREATE TABLE community.categories (
@@ -135,7 +184,7 @@ CREATE TABLE community.categories (
 CREATE UNIQUE INDEX uq_category_slug
   ON community.categories (tenant_id, community_id, slug);
 CREATE INDEX categories_tenant_community_status_idx
-  ON community.categories (tenant_id, community_id, status, sort_order, id);
+  ON community.categories (tenant_id, community_id, status, id DESC);
 
 -- 3. community.topics
 CREATE TABLE community.topics (
@@ -170,6 +219,12 @@ CREATE TABLE community.topics (
   CONSTRAINT topics_deleted_by_fk FOREIGN KEY (tenant_id, deleted_by_principal_id)
     REFERENCES core.principals (tenant_id, id) ON DELETE RESTRICT,
   CONSTRAINT topics_locked_status_check CHECK (is_locked = (status = 'locked')),
+  CONSTRAINT topics_pinned_status_check CHECK (
+    NOT is_pinned OR status IN ('published', 'locked')
+  ),
+  CONSTRAINT topics_deletion_reason_check CHECK (
+    deletion_reason IS NULL OR length(deletion_reason) BETWEEN 1 AND 1000
+  ),
   CONSTRAINT topics_soft_delete_check CHECK (
     (status = 'deleted'
       AND deleted_at IS NOT NULL
@@ -185,20 +240,48 @@ CREATE TABLE community.topics (
 CREATE UNIQUE INDEX uq_topic_slug
   ON community.topics (tenant_id, community_id, slug);
 CREATE INDEX topics_tenant_category_status_idx
-  ON community.topics (tenant_id, community_id, category_id, status, last_activity_at DESC, id DESC);
+  ON community.topics (tenant_id, community_id, category_id, status, id DESC);
 CREATE INDEX topics_tenant_community_status_idx
-  ON community.topics (tenant_id, community_id, status, last_activity_at DESC, id DESC);
+  ON community.topics (tenant_id, community_id, status, id DESC);
 CREATE INDEX topics_tenant_author_idx
   ON community.topics (tenant_id, author_principal_id, created_at DESC);
 
+-- A deferred constraint trigger receives the NEW tuple from the statement
+-- that queued it, which for step 1 still has initial_post_id = NULL. The
+-- function therefore re-queries the current topic row at commit time and
+-- validates the referenced post is the Topic's initial post.
 CREATE FUNCTION community.require_topic_initial_post() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+DECLARE
+  current_post_id core.jixia_uuidv7;
+  initial_flag BOOLEAN;
 BEGIN
-  IF NEW.initial_post_id IS NULL THEN
+  SELECT t.initial_post_id
+    INTO current_post_id
+    FROM community.topics t
+   WHERE t.tenant_id = NEW.tenant_id
+     AND t.id = NEW.id;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  IF current_post_id IS NULL THEN
     RAISE EXCEPTION 'topic % must reference an initial post at commit', NEW.id
       USING ERRCODE = '23514';
   END IF;
-  RETURN NEW;
+  SELECT p.is_initial_post
+    INTO initial_flag
+    FROM community.posts p
+   WHERE p.tenant_id = NEW.tenant_id
+     AND p.community_id = NEW.community_id
+     AND p.topic_id = NEW.id
+     AND p.id = current_post_id;
+  IF initial_flag IS DISTINCT FROM TRUE THEN
+    RAISE EXCEPTION 'topic % initial_post_id must reference a post with is_initial_post = TRUE', NEW.id
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
 END;
 $$;
 
@@ -236,6 +319,9 @@ CREATE TABLE community.posts (
   CONSTRAINT posts_deleted_by_fk FOREIGN KEY (tenant_id, deleted_by_principal_id)
     REFERENCES core.principals (tenant_id, id) ON DELETE RESTRICT,
   CONSTRAINT posts_edited_at_check CHECK (status <> 'edited' OR edited_at IS NOT NULL),
+  CONSTRAINT posts_deletion_reason_check CHECK (
+    deletion_reason IS NULL OR length(deletion_reason) BETWEEN 1 AND 1000
+  ),
   CONSTRAINT posts_soft_delete_check CHECK (
     (status = 'deleted'
       AND deleted_at IS NOT NULL
@@ -251,8 +337,26 @@ CREATE TABLE community.posts (
 CREATE UNIQUE INDEX uq_topic_initial_post
   ON community.posts (tenant_id, topic_id)
   WHERE is_initial_post = TRUE;
+
+CREATE FUNCTION community.enforce_initial_post_immutable() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF OLD.is_initial_post IS DISTINCT FROM NEW.is_initial_post THEN
+    RAISE EXCEPTION 'community.posts.is_initial_post is immutable'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER posts_initial_post_immutable
+  BEFORE UPDATE OF is_initial_post ON community.posts
+  FOR EACH ROW EXECUTE FUNCTION community.enforce_initial_post_immutable();
+
 CREATE INDEX posts_tenant_topic_status_idx
-  ON community.posts (tenant_id, community_id, topic_id, status, created_at, id);
+  ON community.posts (tenant_id, community_id, topic_id, status, id DESC);
 CREATE INDEX posts_tenant_author_idx
   ON community.posts (tenant_id, author_principal_id, created_at DESC);
 
@@ -296,6 +400,9 @@ CREATE TABLE community.comments (
     REFERENCES core.principals (tenant_id, id) ON DELETE RESTRICT,
   CONSTRAINT comments_parent_not_self_check
     CHECK (parent_comment_id IS NULL OR parent_comment_id <> id),
+  CONSTRAINT comments_deletion_reason_check CHECK (
+    deletion_reason IS NULL OR length(deletion_reason) BETWEEN 1 AND 1000
+  ),
   CONSTRAINT comments_soft_delete_check CHECK (
     (status = 'deleted'
       AND deleted_at IS NOT NULL
@@ -309,17 +416,31 @@ CREATE TABLE community.comments (
 );
 
 CREATE INDEX comments_tenant_post_status_idx
-  ON community.comments (tenant_id, post_id, status, created_at, id);
+  ON community.comments (tenant_id, community_id, post_id, status, id DESC);
 CREATE INDEX comments_tenant_topic_status_idx
-  ON community.comments (tenant_id, topic_id, status, created_at DESC);
+  ON community.comments (tenant_id, community_id, topic_id, status, id DESC);
 CREATE INDEX comments_tenant_parent_idx
   ON community.comments (tenant_id, community_id, post_id, parent_comment_id);
 
 CREATE FUNCTION community.enforce_comment_depth() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
 DECLARE
   parent_parent core.jixia_uuidv7;
 BEGIN
+  IF TG_OP = 'UPDATE'
+     AND OLD.parent_comment_id IS DISTINCT FROM NEW.parent_comment_id
+     AND EXISTS (
+       SELECT 1 FROM community.comments c
+        WHERE c.tenant_id = OLD.tenant_id
+          AND c.community_id = OLD.community_id
+          AND c.post_id = OLD.post_id
+          AND c.parent_comment_id = OLD.id
+     ) THEN
+    RAISE EXCEPTION 'comment with replies cannot be reparented'
+      USING ERRCODE = '23514';
+  END IF;
   IF NEW.parent_comment_id IS NULL THEN
     RETURN NEW;
   END IF;
@@ -376,7 +497,10 @@ CREATE TABLE community.follows (
   CONSTRAINT follows_community_fk FOREIGN KEY (tenant_id, community_id)
     REFERENCES community.communities (tenant_id, id) ON DELETE RESTRICT,
   CONSTRAINT follows_follower_fk FOREIGN KEY (tenant_id, follower_principal_id)
-    REFERENCES core.principals (tenant_id, id) ON DELETE RESTRICT
+    REFERENCES core.principals (tenant_id, id) ON DELETE RESTRICT,
+  CONSTRAINT follows_community_target_check CHECK (
+    target_type <> 'community' OR target_id = community_id
+  )
 );
 
 CREATE UNIQUE INDEX uq_follow_unique
@@ -394,7 +518,9 @@ CREATE TABLE community.attachments (
   uploader_principal_id core.jixia_uuidv7 NOT NULL,
   storage_key TEXT NOT NULL CHECK (length(storage_key) BETWEEN 1 AND 512),
   file_name TEXT NOT NULL CHECK (length(file_name) BETWEEN 1 AND 255),
-  content_type TEXT NOT NULL CHECK (content_type ~ '^[a-z0-9]+/[a-z0-9.+-]+$'),
+  content_type TEXT NOT NULL CHECK (
+    content_type ~ '^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$'
+  ),
   size_bytes BIGINT NOT NULL CHECK (size_bytes BETWEEN 1 AND 67108864),
   sha256_hex TEXT NOT NULL CHECK (sha256_hex ~ '^[0-9a-f]{64}$'),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'ready', 'deleted')),
@@ -412,6 +538,9 @@ CREATE TABLE community.attachments (
     REFERENCES core.principals (tenant_id, id) ON DELETE RESTRICT,
   CONSTRAINT attachments_deleted_by_fk FOREIGN KEY (tenant_id, deleted_by_principal_id)
     REFERENCES core.principals (tenant_id, id) ON DELETE RESTRICT,
+  CONSTRAINT attachments_deletion_reason_check CHECK (
+    deletion_reason IS NULL OR length(deletion_reason) BETWEEN 1 AND 1000
+  ),
   CONSTRAINT attachments_soft_delete_check CHECK (
     (status = 'deleted'
       AND deleted_at IS NOT NULL
@@ -459,14 +588,16 @@ CREATE TABLE community.reports (
     (status IN ('resolved', 'dismissed')
       AND resolved_at IS NOT NULL
       AND reviewed_by_principal_id IS NOT NULL)
-    OR (status IN ('open', 'under_review')
+    OR (status = 'open'
       AND resolved_at IS NULL
       AND reviewed_by_principal_id IS NULL)
+    OR (status = 'under_review'
+      AND resolved_at IS NULL)
   )
 );
 
 CREATE INDEX reports_tenant_community_status_idx
-  ON community.reports (tenant_id, community_id, status, created_at DESC, id DESC);
+  ON community.reports (tenant_id, community_id, status, id DESC);
 CREATE INDEX reports_tenant_target_idx
   ON community.reports (tenant_id, community_id, target_type, target_id);
 
@@ -498,7 +629,9 @@ CREATE INDEX moderation_actions_tenant_target_idx
   ON community.moderation_actions (tenant_id, community_id, target_type, target_id);
 
 CREATE FUNCTION community.prevent_moderation_action_mutation() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
 BEGIN
   RAISE EXCEPTION 'community.moderation_actions is append-only and rejects UPDATE and DELETE'
     USING ERRCODE = '42501';
@@ -535,7 +668,7 @@ CREATE TABLE community.notifications (
 );
 
 CREATE INDEX notifications_tenant_recipient_read_idx
-  ON community.notifications (tenant_id, recipient_principal_id, is_read, created_at DESC, id DESC);
+  ON community.notifications (tenant_id, recipient_principal_id, is_read, id DESC);
 ```
 
 ## Constraints and indexes
@@ -550,13 +683,17 @@ CREATE INDEX notifications_tenant_recipient_read_idx
 | `uq_category_slug` | `community.categories` | Unique index on `(tenant_id, community_id, slug)` |
 | `topics_category_fk` | `community.topics` | `FOREIGN KEY (tenant_id, community_id, category_id) REFERENCES community.categories (tenant_id, community_id, id) ON DELETE RESTRICT` |
 | `topics_initial_post_fk` | `community.topics` | Deferrable `FOREIGN KEY (tenant_id, community_id, id, initial_post_id) REFERENCES community.posts (tenant_id, community_id, topic_id, id) ON DELETE RESTRICT` |
-| `topics_initial_post_required` | `community.topics` | Deferrable constraint trigger requiring `initial_post_id IS NOT NULL` at commit |
+| `topics_initial_post_required` | `community.topics` | Deferrable constraint trigger that re-queries the current Topic row at commit, requires `initial_post_id IS NOT NULL`, and requires that Post to have `is_initial_post = TRUE` |
+| `topics_pinned_status_check` | `community.topics` | `CHECK (NOT is_pinned OR status IN ('published','locked'))` |
 | `posts_topic_fk` | `community.posts` | `FOREIGN KEY (tenant_id, community_id, topic_id) REFERENCES community.topics (tenant_id, community_id, id) ON DELETE RESTRICT` |
 | `uq_topic_initial_post` | `community.posts` | `CREATE UNIQUE INDEX uq_topic_initial_post ON community.posts (tenant_id, topic_id) WHERE is_initial_post = TRUE` |
+| `posts_initial_post_immutable` | `community.posts` | `BEFORE UPDATE OF is_initial_post` trigger rejecting any change to `is_initial_post` with SQLSTATE `23514` |
 | `comments_post_fk` | `community.comments` | `FOREIGN KEY (tenant_id, community_id, topic_id, post_id) REFERENCES community.posts (tenant_id, community_id, topic_id, id) ON DELETE RESTRICT` |
 | `comments_parent_fk` | `community.comments` | `FOREIGN KEY (tenant_id, community_id, post_id, parent_comment_id) REFERENCES community.comments (tenant_id, community_id, post_id, id) ON DELETE RESTRICT` |
 | `uq_reaction_unique` | `community.reactions` | Unique index on `(tenant_id, community_id, target_type, target_id, principal_id, reaction_type)` |
 | `uq_follow_unique` | `community.follows` | Unique index on `(tenant_id, community_id, follower_principal_id, target_type, target_id)` |
+| `follows_community_target_check` | `community.follows` | `CHECK (target_type <> 'community' OR target_id = community_id)` |
+| `communities_space_organization_check` | `community.communities` | `BEFORE INSERT OR UPDATE OF organization_id, space_id` trigger requiring the bound `core.spaces` row to have the same `organization_id` |
 | `moderation_actions_report_fk` | `community.moderation_actions` | `FOREIGN KEY (tenant_id, community_id, report_id) REFERENCES community.reports (tenant_id, community_id, id) ON DELETE RESTRICT` |
 
 All actor references use composite `(tenant_id, <actor>_principal_id)`
@@ -568,16 +705,23 @@ table declares `UNIQUE (tenant_id, id)`.
 - `core.jixia_uuidv7` rejects any non-UUIDv7 value, including legacy
   `gen_random_uuid()` output, so omitted identifiers receive `DEFAULT uuidv7()`.
 - `topics.initial_post_id` is nullable only until the third step of the
-  Topic transaction. The deferred constraint trigger
-  `topics_initial_post_required` raises SQLSTATE `23514` at commit if it is
-  still `NULL`; the deferred composite FK checks that the Post belongs to the
-  same tenant, Community and Topic.
+  Topic transaction. A deferred constraint trigger receives the statement-time
+  `NEW` tuple, so `require_topic_initial_post()` does not trust `NEW`; it
+  re-queries the current `community.topics` row at commit, raises SQLSTATE
+  `23514` when `initial_post_id` is still `NULL`, and verifies the referenced
+  Post has `is_initial_post = TRUE`. The deferred composite FK still checks
+  that the Post belongs to the same tenant, Community and Topic.
 - `posts.is_initial_post` is protected by the partial unique index
-  `uq_topic_initial_post`; it is set to `TRUE` only for step 2 of Topic
-  creation and is immutable.
+  `uq_topic_initial_post` plus the `posts_initial_post_immutable` trigger. It
+  is set to `TRUE` only for step 2 of Topic creation and can never be changed
+  afterwards. Pointing a Topic at a non-initial Post is rejected by the
+  deferred trigger at commit.
+- `topics.is_pinned` is constrained to `published` or `locked` status;
+  pinning is a PATCH property, not a state transition.
 - Comment nesting depth one is enforced by `comments_depth_limit`; the
   self-referencing composite FK guarantees the parent comment belongs to the
-  same tenant, Community and Post.
+  same tenant, Community and Post. A comment that already has replies cannot
+  be reparented.
 - Polymorphic `target_id` columns in `reactions`, `follows`, `reports`,
   `moderation_actions` and `notifications` cannot use a single database FK;
   the owning submodule resolves the target in the same `PgTenantTx` before
@@ -589,13 +733,16 @@ table declares `UNIQUE (tenant_id, id)`.
 ## CommunitySettings JSONB constraints and evolution
 
 `community.communities.settings` is a JSONB column containing a strictly
-typed `CommunitySettings` object. The database CHECK requires an object with
-`schema_version = 1`; the application deserializes into the Rust struct with
-`#[serde(deny_unknown_fields)]` and validates field bounds (see
-[M1-03](M1-03-domain-model.md#communitysettings)). The SQL constraint does not
-duplicate every field check because PostgreSQL casting of arbitrary JSON
-values can raise unrelated data exceptions; the Rust + JSON Schema + Zod
-differential gate enforces the complete field set.
+typed `CommunitySettings` object. The database CHECK validates the object
+shape, `schema_version = 1`, the numeric hard caps when those keys are present,
+and that `allow_public_read = true` only for `public` visibility. It does not
+attempt to reject every unknown key or validate every boolean type: those
+checks are enforced by Rust `#[serde(deny_unknown_fields)]`, the strict JSON
+Schema and generated Zod (see
+[M1-03](M1-03-domain-model.md#communitysettings)). This split is deliberate
+because PostgreSQL casting of arbitrary JSON values can raise unrelated data
+exceptions; the Rust + JSON Schema + Zod differential gate enforces the
+complete field set.
 
 Evolution rules:
 
@@ -617,8 +764,14 @@ use three fields: `deleted_at TIMESTAMPTZ`, `deleted_by_principal_id
 core.jixia_uuidv7` and `deletion_reason TEXT`. Each table has a status
 consistency CHECK:
 
-- `status = 'deleted'` requires all three fields non-null;
+- `status = 'deleted'` requires all three fields non-null, and
+  `deletion_reason` must be 1 to 1000 characters (no empty string);
 - any other status requires all three fields null.
+
+`reports` is not soft-deleted. Its resolution check requires
+`resolved_at` and `reviewed_by_principal_id` only for `resolved` and
+`dismissed`; `under_review` may optionally record the reviewer while
+`resolved_at` stays null.
 
 Soft delete preserves rows for audit, moderation history, reports, resource
 references and slug retention. No Community row or content row is physically
@@ -708,9 +861,12 @@ Rules:
   `crates/kernel/src/space_service.rs:123-150`.
 - Multi-row updates inside a submodule update rows in ascending UUIDv7 order
   or by the fixed parent-to-child order above.
-- Owners transfer locks `community.communities`, then the target and current
-  principal membership/assignment rows in L1 order, then commits in one
-  transaction.
+- Owner transfer follows strict L0 -> L1 -> L2: take the L0 advisory lock on
+  the Community transfer business key, then L1 `core.spaces FOR SHARE` plus
+  `core.principals FOR SHARE` in ascending UUID order through
+  `ordered_principal_ids`, lock both `core.space_memberships` rows
+  `FOR NO KEY UPDATE`, and only then take L2
+  `community.communities FOR NO KEY UPDATE` and re-verify owner and version.
 - M2 tests compare `pg_stat_database.deadlocks` delta and SQLSTATE `40P01`
   markers under concurrent writes, following the Phase 1 zero-deadlock
   evidence in `docs/plan/phase-1-evidence.md`.
@@ -719,16 +875,18 @@ Rules:
 
 - Every Community index begins with `tenant_id` so stage 1 list filtering
   under RLS uses tenant-prefixed indexes without sequential scans.
-- Keyset pagination orders by UUIDv7 `id` (or `(created_at DESC, id DESC)` for
-  activity feeds) and decodes cursors of the form
-  `v1:<3-char-tag>:<32-hex-uuidv7>`.
+- v1 keyset pagination orders by UUIDv7 `id DESC` only and reuses the frozen
+  `KeysetCursor`: the transport value is unpadded base64url of
+  `v1:<3-char-tag>:<32-hex-uuidv7>`. `last_activity_at` and `sort_order` are
+  display metadata, not cursor keys; a composite cursor for activity feeds is
+  a future versioned format (for example `v2`) and is not part of M1.
 - Uniqueness is enforced with named indexes matching the M1 contract:
   `uq_community_slug`, `uq_category_slug`, `uq_topic_slug`,
   `uq_topic_initial_post`, `uq_reaction_unique`, `uq_follow_unique`.
 - Lookup indexes cover the high-traffic paths:
   - community list by organization and status;
   - category list by Community and status/sort order;
-  - topic list by category/community, status and last activity;
+  - topic list by category/community, status and UUIDv7 id;
   - post list by topic and status;
   - comment list by post and status, plus parent lookup;
   - attachment list by owner and status;
@@ -748,10 +906,15 @@ Rules:
 2. Run `verify-community-rls.sql` proving 11 tables, zero `public` tables,
    `ENABLE` and `FORCE ROW LEVEL SECURITY`, one fail-closed
    `tenant_isolation` policy per table, least-privilege grants, cross-tenant
-   INSERT/UPDATE rejection with `42501`, and append-only
-   `moderation_actions` rejection with `42501`.
+   INSERT/UPDATE rejection with `42501`, append-only `moderation_actions`
+   rejection with `42501`, and explicit `TRUNCATE` rejection for `jixia_app`
+   (mirror the Phase 1 `TRUNCATE` assertions).
 3. Run a Community RLS mutation gate analogous to
    `contracts/database/v1/verify-rls-mutation.sql`.
-4. Run database tests for composite foreign key rejection, `uq_topic_initial_post`,
-   deferred `initial_post_id` check, one-level comment depth, soft-delete
-   status checks, settings JSONB check and concurrent lock order.
+4. Run database tests for composite foreign key rejection, cross-organization
+   Space binding rejection, `uq_topic_initial_post`, the commit-time re-query
+   of `initial_post_id` (including pointing at a non-initial Post),
+   `posts.is_initial_post` immutability, one-level comment depth including
+   reparenting rejection, soft-delete status and `deletion_reason` length
+   checks, settings JSONB shape/cap checks, `under_review` reviewer
+   flexibility, and concurrent lock order.

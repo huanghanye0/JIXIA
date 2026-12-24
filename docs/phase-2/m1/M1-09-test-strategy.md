@@ -156,6 +156,14 @@ Additional security assertions:
 - Forged `X-Tenant-Id` headers are ignored (Phase 1 rule).
 - Response bodies, logs and audit rows never contain passwords, tokens, raw
   prompts, report detail or hidden content.
+- **Cursor tampering:** replay a cursor with the wrong entity tag, a forged
+  cross-tenant UUIDv7, uppercase hex, non-canonical base64url trailing bits, or
+  a cursor pointing at a hidden row; each returns `400 VALIDATION_FAILED` or an
+  empty page without leaking row existence or crossing tenants.
+- **Idempotency concurrency:** two concurrent requests with the same key and
+  body execute the side effect once (one replayed response), while the same key
+  with a different body returns `409 IDEMPOTENCY_KEY_CONFLICT`; the digest
+  conflict is asserted end to end through HTTP, not only at the store layer.
 
 ## Architecture tests
 
@@ -165,8 +173,8 @@ The six dependency boundary checks:
 |---|---|---|
 | A-01 | `deny.toml` wrapper bans: `chrono` everywhere, `sqlx`/`jiff-sqlx` only in `jixia-kernel`, `axum` only in `jixia-server`, `tokio` only in allowed wrappers | `cargo deny check bans licenses` and `scripts/verify_contracts.py` checks |
 | A-02 | Workspace member list and crate dependency allowlists: `crates/domain-community` only `{jixia-contracts, jixia-kernel-boundary, thiserror}` with no `sqlx`, `axum`, `tokio`, `serde_json`, `chrono` | `scripts/verify_contracts.py` extended in M2-00 when the crate is added; `cargo metadata` inspection test |
-| A-03 | `compile_fail` doctests forbid raw connection repository calls and forged `TenantContext`/`TenantTxGuard` struct literals | `cargo test --doc --workspace`; Phase 1 has these in `crates/kernel-boundary/src/lib.rs:62-77,150-193,204-228` and `crates/kernel/src/tenant_tx.rs:90-101` |
-| A-04 | `compile_fail` doctest forbids passing `DeniedAudit` into the allowed transaction path | `crates/kernel-boundary` audit channel types; `cargo test --doc --workspace` |
+| A-03 | `compile_fail` doctests forbid raw connection repository calls and forged `TenantContext`/`TenantTxGuard` struct literals | `cargo test --doc --workspace`; Phase 1 has these in `crates/kernel-boundary/src/lib.rs:62-77,150-193` and `crates/kernel/src/tenant_tx.rs:90-101` |
+| A-04 | `compile_fail` doctest forbids passing `DeniedAudit` into the allowed transaction path | `crates/kernel-boundary/src/lib.rs:204-228`; `cargo test --doc --workspace` |
 | A-05 | `apps/server/src` must not reference `jixia_kernel::sqlx`; no raw SQL in handlers or Community routes | `scripts/verify_contracts.py` `check_server_sqlx_guard` (lines 2607-2612) and architecture scan test |
 | A-06 | Cross-submodule isolation: no submodule imports another submodule's repository or table; Community code never reads another context's schema directly; no cross-schema views | Domain crate module boundary compile checks and a source scan in M2 CI; `crates/domain-community` cannot depend on `jixia-kernel` |
 
@@ -211,8 +219,11 @@ used. Four hit scenarios:
    leaves neither business rows, audit rows nor outbox rows behind.
 
 All PBT properties run in `cargo test --workspace -- --nocapture` with
-`PROPTEST_CASES=1000`; output must include `seed=0x004a_4958_4941` and
-`cases=1000` evidence lines.
+`PROPTEST_CASES=1000`. The workspace has 49 PBT properties: 40 print
+`seed=0x004a_4958_4941 (319058102593)` and 9 in
+`crates/kernel/tests/pbt_runtime.rs` print the equivalent decimal
+`seed=319058102593`. Output must include those seed lines and `cases=1000`
+evidence.
 
 ## Differential tests
 

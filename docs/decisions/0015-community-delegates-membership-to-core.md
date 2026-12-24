@@ -48,15 +48,27 @@ capabilities across tenant, organization and space scopes.
   through `core.principal_role_assignments` with the matching space scope.
 - Role-to-capability bindings use `core.permissions` and
   `core.role_permissions` with the 25 three-segment Community capability IDs in
-  `docs/phase-2/m1/M1-06-authorization-design.md`; no structural built-in
-  capability list is silently extended in Phase 1 code.
+  `docs/phase-2/m1/M1-06-authorization-design.md`. M2-00 prerequisite P4
+  explicitly registers those 25 `CapabilitySpec` entries and adds
+  `community.profile.read` to the public-Space structural read set; no
+  structural built-in capability list is silently extended in Phase 1 code,
+  and the change is tested rather than implicit.
 - `community.communities.owner_principal_id` remains the domain ownership
   anchor. It must always equal the principal holding the active
   `community_owner` role. Owner transfer is a seven-step atomic transaction
   defined in M1-06 and never merely rewrites `created_by`.
 - Removing a member transitions `core.space_memberships.status` to `left` or
-  `revoked` and removes the matching space-scoped role assignment in the same
-  `PgTenantTx`; no hard deletion of membership rows occurs.
+  `revoked` and deletes the matching Space-scoped rows in
+  `core.principal_role_assignments` in the same `PgTenantTx`; no hard deletion
+  of membership rows occurs. Deletion requires the M2-00 P4 grant
+  `GRANT DELETE ON core.principal_role_assignments TO jixia_app`, because the
+  frozen Phase 1 grants give `jixia_app` only `SELECT, INSERT, UPDATE`
+  (`contracts/database/v1/core-schema.sql:438-459`). M2-00 also hardens the
+  PDP so Space-scope explicit assignments count only while an `active`
+  `core.space_memberships` row exists.
+- Re-adding a principal whose membership is terminal (`left` or `revoked`)
+  inserts a new `core.space_memberships` row and transitions it
+  `invited -> active`; it never resurrects a terminal row.
 - Creating a Community provisions the Space, the owner's active Space
   membership, the four `core.roles` rows (idempotently reusable per Space) and
   the owner role assignment in the same `PgTenantTx` as the Community row.
@@ -66,14 +78,18 @@ capabilities across tenant, organization and space scopes.
 - Core PDP evaluates Community authorization with the same machinery as Core
   Space authorization, including explicit deny, single-hop delegation
   attenuation and the Agent high-risk `RequireApproval` gate.
-- `POST /api/v1/authz/check` and `GET /api/v1/space-memberships` remain
-  authoritative observable interfaces for Community membership state.
+- `POST /api/v1/authz/check` and
+  `GET /api/v1/spaces/{space_id}/memberships` remain authoritative observable
+  interfaces for Community membership state.
 - A Community role cannot exist without a Core role, role assignment and active
   membership; drift is prevented by transaction boundaries and verification
   tests rather than synchronization jobs.
-- Space member CRUD endpoints in Phase 1 accept role assignment through the
-  generic role assignment API; Community member endpoints in M2 wrap the same
-  tables through `MembershipGateway`.
+- Space member CRUD endpoints in Phase 1
+  (`GET/POST /api/v1/spaces/{space_id}/memberships` and the membership
+  transitions route) accept role assignment through the generic role
+  assignment API; v1 Community member administration delegates to these Core
+  routes through `MembershipGateway`, and dedicated Community member endpoints
+  are a later milestone.
 - Because `core.space_memberships` has no role column, queries for a
   Community role must join `core.principal_role_assignments` and `core.roles`;
   the schema design includes covering indexes for this join.

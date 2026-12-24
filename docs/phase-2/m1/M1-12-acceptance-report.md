@@ -42,7 +42,7 @@ runtime behavior is explicitly scoped to M2-00 and later milestones.
 | C-04 | Membership is delegated to `core.space_memberships`, and the four Community roles use Space-scoped `core.roles` plus `core.principal_role_assignments` because `space_memberships` has no role column | [M1-05 MembershipGateway](M1-05-core-integration-contracts.md#membershipgateway) |
 | C-05 | Core PEP/PDP is the single authorization point and all 25 Community capabilities use the three-segment lowercase `community.<resource>.<verb>` form with risk, denied audit action and resource kind | [M1-06 Capability catalog](M1-06-authorization-design.md#capability-catalog) |
 | C-06 | The Active Community Owner invariant and seven-step atomic owner transfer loop are specified, including role reassignment order, `FOR NO KEY UPDATE`, `version` check and prohibition of `created_by` rewrite | [M1-06 Active Community Owner invariant](M1-06-authorization-design.md#active-community-owner-invariant), [M1-06 Atomic owner transfer loop](M1-06-authorization-design.md#atomic-owner-transfer-loop) |
-| C-07 | Three M2-00 Core Prerequisites have interface contract drafts: shared-transaction Core helpers, contract enum/identifier/cursor extensions and correlation identifier propagation | [M1-05 M2-00 Core prerequisites interfaces](M1-05-core-integration-contracts.md#m2-00-core-prerequisites-interfaces) |
+| C-07 | Four M2-00 Core prerequisite groups have interface contract drafts: shared-transaction Core helpers, contract enum/identifier/cursor extensions, correlation identifier propagation, and authorization/role plumbing | [M1-05 M2-00 Core prerequisites interfaces](M1-05-core-integration-contracts.md#m2-00-core-prerequisites-interfaces) |
 
 ## Data design items
 
@@ -73,7 +73,7 @@ runtime behavior is explicitly scoped to M2-00 and later milestones.
 | Q-02 | The test strategy defines the five-layer test system, all 10 required security scenarios and all 6 architecture dependency boundary checks | [M1-09 Five-layer test system](M1-09-test-strategy.md#five-layer-test-system), [M1-09 Security tests](M1-09-test-strategy.md#security-tests), [M1-09 Architecture tests](M1-09-test-strategy.md#architecture-tests) |
 | Q-03 | Risk-triggered PBT uses `proptest` seed `0x004a_4958_4941` with 1,000 cases for four hit scenarios, and differential testing covers Ajv/Rust/Zod three-way parity plus Community authorization reference model versus Core PDP | [M1-09 Property-based tests](M1-09-test-strategy.md#property-based-tests), [M1-09 Differential tests](M1-09-test-strategy.md#differential-tests) |
 | Q-04 | Architecture review closes all 10 gaps `G-01` to `G-10`, traces the six owner-approved Option A decisions and records the M2-00 prerequisite risk list with an independent cross-model review sign-off area | [M1-10 Gap closure ledger](M1-10-architecture-review.md#gap-closure-ledger), [M1-10 Owner decision traceability](M1-10-architecture-review.md#owner-decision-traceability), [M1-10 M2-00 prerequisite risk list](M1-10-architecture-review.md#m2-00-prerequisite-risk-list) |
-| Q-05 | Static guardrails cover 12 new ADRs and 12 M1 docs (existence and README link checks), negative regression cases cover missing ADR/doc, unlinked doc, CJK and broken link/anchor, baseline remains valid, and all required verification commands pass with raw evidence in the final run | [M1-12 Verification record](M1-12-acceptance-report.md#verification-record), [verify_contracts.py](../../../scripts/verify_contracts.py), [test_verify_contracts.py](../../../scripts/test_verify_contracts.py) |
+| Q-05 | Static guardrails cover 12 new ADRs and 12 M1 docs (existence, README link, ADR index and six-section checks), negative regression cases cover missing ADR/doc, unlinked doc, CJK, broken link/anchor, a missing ADR index link and a missing ADR section, baseline remains valid, and all required verification commands pass with raw evidence in the final run | [M1-12 Verification record](M1-12-acceptance-report.md#verification-record), [verify_contracts.py](../../../scripts/verify_contracts.py), [test_verify_contracts.py](../../../scripts/test_verify_contracts.py) |
 
 ## Verification record
 
@@ -85,11 +85,11 @@ database plus a separate fresh baseline database for the catalog differential).
 | Command | Observed result |
 |---|---|
 | `python3 scripts/verify_contracts.py` | Exit 0; `ALL CONTRACT GUARDRAILS PASSED: 17 core tables with FORCE RLS, 48 JSON Schemas strict, OpenAPI 3.1 security whitelist exact, zero CJK, zero broken links, zero chrono, zero forbidden database tags, CI jobs exact, api-client free of UI frameworks.` |
-| `python3 scripts/test_verify_contracts.py` | Exit 0; `NEGATIVE_GUARDRAIL_SUITE_OK cases=155 baseline=valid`; 38 M1 negative cases rejected under `NEGATIVE_M1_REJECTED` |
+| `python3 scripts/test_verify_contracts.py` | Exit 0; `NEGATIVE_GUARDRAIL_SUITE_OK cases=157 baseline=valid`; 40 M1 negative cases rejected under `NEGATIVE_M1_REJECTED` |
 | `cargo fmt --all -- --check` | Exit 0, no output |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0; `Finished dev profile` reported successfully |
 | `cargo deny check bans licenses` | Exit 0; `bans ok, licenses ok` |
-| `PROPTEST_CASES=1000 cargo test --workspace -- --nocapture` | Exit 0; 52 test targets passed, 211 tests passed, 0 failed; 40 properties reported `seed=0x004a_4958_4941 (319058102593) cases=1000 iterations=1000`; `MIGRATION_BASELINE_DIFF_ZERO entries=574`; `W4_HARDENING_COLD_START_OK` and `W4_HARDENING_CONCURRENCY_OK` |
+| `MIGRATOR_DATABASE_URL=... DATABASE_URL=... BASELINE_DATABASE_URL=... PROPTEST_CASES=1000 cargo test --workspace -- --nocapture` | Exit 0; environment used fresh PostgreSQL 19 (`postgres:19-alpine3.25`) containers for the migrator/application database and a separate fresh baseline database; 52 test targets passed, 211 tests passed, 0 failed; 49 properties ran `cases=1000 iterations=1000` (40 reported `seed=0x004a_4958_4941 (319058102593)`, 9 in `crates/kernel/tests/pbt_runtime.rs:126` reported the equivalent decimal `seed=319058102593`); `MIGRATION_BASELINE_DIFF_ZERO entries=574`; `W4_HARDENING_COLD_START_OK` and `W4_HARDENING_CONCURRENCY_OK` |
 | `git status --short` | Clean worktree after commit |
 | `git diff --name-only origin/main...HEAD` | Exactly 27 files: 12 M1 docs, 12 ADRs, modified `docs/decisions/README.md`, `scripts/verify_contracts.py` and `scripts/test_verify_contracts.py` |
 | `git diff --stat origin/main...HEAD` | 27 files changed, adding the 12 M1 documents, 12 ADRs, the ADR index update and the two guardrail script updates; no file outside the in-scope set appears |
@@ -112,7 +112,7 @@ Content checks recorded with the same run:
 - Community runtime implementation, migrations `0006_*`, OpenAPI paths and
   crate additions are out of scope for M1 and remain scheduled for M2-00 and
   later milestones.
-- The three M2-00 Core Prerequisites must land before Community writers,
+- The four M2-00 Core prerequisite groups must land before Community writers,
   contract extensions and event dispatch can be enabled; see
   [M1-10 M2-00 prerequisite risk list](M1-10-architecture-review.md#m2-00-prerequisite-risk-list).
 - Independent cross-model review has not yet been recorded; the sign-off area

@@ -56,6 +56,13 @@ The catalog contains exactly **25 capabilities**:
 Each capability registers one `CapabilitySpec` entry in
 `crates/domain-authz/src/catalog.rs` (same `default_risk` and
 `denied_audit_action` fields as `crates/domain-authz/src/catalog.rs:4-8`).
+Registration is M2-00 prerequisite P4
+([M1-05](M1-05-core-integration-contracts.md#p4-authorization-and-role-plumbing)):
+the 25 specs enter `CAPABILITY_CATALOG`, `community.profile.read` enters
+`SPACE_READ_CAPABILITIES` for public-Space and active-member reads, and the
+four `community_*` roles bind these capabilities through `core.permissions`
+and `core.role_permissions` in the same transaction that creates them. Without
+P4 every check returns `Deny(CapabilityNotGranted)`.
 The M1 draft summary counted 22 two-segment actions and separately listed
 `owner.transfer` and `follow.manage`; its own action list actually contained 25
 entries. The reconciled catalog below is authoritative: 25 capability rows, 25
@@ -85,6 +92,11 @@ so no `core.resources` schema change is needed.
 | `attachment` | `space` | `attachment` | metadata register, read, soft delete |
 | `report` | `space` | `moderation` | create, review, list |
 | `notification` | `space` | `notification` | recipient list, mark read |
+
+`community.notification.read` is recipient scoped and is not a Space-wide
+structural capability: the PDP request resource is the caller's own
+notification scope, so a tenant admin or owner can never read another
+principal's notifications.
 
 `core.resources` stores `resource_kind`, `resource_scope = 'space'`,
 `organization_id`, `space_id`, `display_name` and `status`. It has no domain
@@ -136,6 +148,20 @@ actor is the notification recipient; `N` not granted.
 
 Matrix rules:
 
+- Every `Y` cell is a stored binding in `core.role_permissions` between the
+  Space-scoped `core.roles` row and the `core.permissions` row for the
+  capability; `tenant_admin` derives from the structural tenant role instead.
+  Revoking a role requires deleting the `core.principal_role_assignments` row,
+  which needs M2-00 P4 `DELETE` grant, and the PDP counts Space-scope explicit
+  capabilities only while `core.space_memberships.status = 'active'`.
+- `community.member.manage` is exercised in v1 through the Core membership
+  endpoints (`GET/POST /api/v1/spaces/{space_id}/memberships` and
+  `POST /api/v1/spaces/{space_id}/memberships/{membership_id}/transitions`),
+  which authorize with the Core `membership.space.manage` capability and
+  operate through `MembershipGateway`. M1-08 adds no Community member CRUD
+  route in v1; dedicated Community member endpoints can wrap the same gateway
+  in a later milestone. The capability remains in the catalog because the
+  role matrix and audit vocabulary must classify member administration.
 - `tenant_admin` is the structural tenant role (`tenant_admin` at tenant
   scope) and receives the Community capabilities in addition to Core
   capabilities, except platform/system-only capabilities as in
@@ -168,8 +194,8 @@ Author self-operation:
   `member.manage`, category management and moderation capabilities on any
   content in their Community; they are not limited to their own authored rows.
 - Moderators may update/delete content through `community.moderation.execute`
-  or the explicit `topic.delete`/`post.delete`/`comment.delete` grants without
-  being the author.
+  or the explicit `community.topic.delete` / `community.post.delete` /
+  `community.comment.delete` grants without being the author.
 - Self-operation never bypasses Community status, lock status or Space status
   gates: a locked Topic rejects author edits/deletes and returns `409
   INVALID_STATE_TRANSITION`; an archived Community rejects all writes.
@@ -231,27 +257,47 @@ commits:
    `community.owner.transfer` on the Community scope. `Deny` or
    `RequireApproval` rolls back the main transaction and emits the PEP
    governance audit; the transfer stops.
-2. **Lock and verify:** acquire L1 locks on the bound Space and principal
-   rows, then L2 `SELECT ... FROM community.communities WHERE tenant_id = $1
-   AND id = $2 FOR NO KEY UPDATE`; verify `status = 'active'`, caller equals
+2. **Lock and verify:** read the current `(space_id, owner_principal_id)`
+   without locking, then acquire locks in strict L0 -> L1 -> L2 order: L0
+   `pg_advisory_xact_lock` on the Community transfer business key; L1
+   `core.spaces FOR SHARE`, `core.principals FOR SHARE` for both principals in
+   ascending UUID order (`ordered_principal_ids`), and
+   `core.space_memberships FOR NO KEY UPDATE` for both principals; finally L2
+   `SELECT ... FROM community.communities WHERE tenant_id = $1 AND id = $2 FOR
+   NO KEY UPDATE`. Verify `status = 'active'`, caller equals
    `owner_principal_id`, and request `version` equals row `version` (otherwise
-   `412 PRECONDITION_FAILED` or `403 FORBIDDEN`).
+   `412 PRECONDITION_FAILED` or `403 FORBIDDEN`). Never take the L2 lock
+   before the L1 locks.
 3. **Validate target:** `PrincipalContextGateway` verifies the target principal
    is `active` in the tenant and `MembershipGateway` verifies an `active`
-   `core.space_memberships` row for the bound Space; target equal to current
-   owner or non-member is rejected with `409 CONFLICT` / `400 VALIDATION_FAILED`.
-4. **Assign new owner first:** ensure target principal has the
-   `community_owner` role assignment (`MembershipGateway::assign_space_role`),
-   keeping the current owner's owner role until the target assignment exists.
-5. **Demote previous owner:** change the previous owner's assignment to
-   `community_admin` (never delete the last owner before the new assignment is
-   present) in the same transaction.
+   `core.space_memberships` row for the bound Space. Target equal to current
+   owner or non-member is rejected with `409 CONFLICT` /
+   `400 VALIDATION_FAILED`. Agents and services may hold the owner role only
+   when they satisfy the same active-membership rule; no principal kind is
+   special-cased, and a high-risk Agent transfer still needs Core
+   `RequireApproval`.
+4. **Insert the new owner assignment:** `MembershipGateway::assign_space_role`
+   inserts the target principal's `community_owner` assignment (if it does not
+   already exist) while the current owner's owner assignment remains, so no
+   commit can ever be observed with zero owners.
+5. **Delete the old owner assignment, then insert admin if absent:**
+   `MembershipGateway::revoke_space_role` deletes the previous owner's
+   `community_owner` assignment (requires the M2-00 P4 `DELETE` grant), then
+   `assign_space_role` inserts a `community_admin` assignment only when the
+   previous owner does not already hold one. This insert-then-delete-then-maybe
+   insert order avoids a duplicate `community_admin` row and still never
+   leaves zero owners at commit.
 6. **Update anchor:** set `owner_principal_id = target`,
    `version = version + 1`, `updated_at = now()`. Do not modify
    `created_by_principal_id`. Record the allowed write through
-   `AuditGateway::record_allowed_write_attributed` with action
-   `community.owner.transfer` and event `community.updated` in the same
-   transaction.
+   `AuditGateway::record_allowed_write_attributed` with event type
+   `community.updated` in the same transaction. Phase 1 binds
+   `core.audit_logs.action` to the two-segment event type
+   (`crates/kernel/src/outbox/repository.rs:75,99`), so the three-segment
+   capability `community.owner.transfer` is never written as the audit action;
+   distinguishing the transfer from a profile update requires either the audit
+   `resource_kind`/`resource_id` pair plus the entity version or a future
+   M2-00 overload with an independent action argument.
 7. **Commit:** `PgTenantTx::commit`. Any failure at steps 1 to 6 rolls back
    the Community update and both role assignment changes together; there is no
    compensation job or eventual consistency window.
@@ -287,16 +333,19 @@ Direct object access must not reveal whether a hidden resource exists:
 
 ## Two-stage security trimming
 
-Every Community list endpoint (`communities`, `categories`, `topics`, `posts`,
-`comments`, `reactions`, `follows`, `reports`, `moderation-actions`,
-`notifications`) applies two-stage trimming:
+The seven v1 Community list endpoints (`communities`, `categories`, `topics`,
+`posts`, `comments`, `reports`, `notifications`) apply two-stage trimming.
+`reactions`, `follows` and `moderation-actions` are write/read-by-owner
+operations without list endpoints in v1; if a list endpoint is added later it
+must use the same rule.
 
 1. **Stage 1 (SQL / RLS):** inside `PgTenantTx`, query a bounded chunk ordered
-   by UUIDv7 using tenant-prefixed indexes from
+   by UUIDv7 `id DESC` using tenant-prefixed indexes from
    [M1-04](M1-04-database-design.md#indexing-strategy). Apply tenant RLS,
    enumerable predicates (Community status, Category status, deleted flags,
-   visibility, recipient id for notifications) and keyset cursor predicate
-   `id < cursor_id` or `(last_activity_at, id)` tuple. Never fetch all rows.
+   visibility, recipient id for notifications) and the keyset cursor predicate
+   `id < cursor_id`. Activity ordering by `last_activity_at` is display
+   metadata only in v1; a composite cursor is a future versioned format.
 2. **Stage 2 (PDP):** batch evaluate every candidate row with
    `AuthorizationGateway::authorize_batch`/`trim_visible` (wrapping
    `BatchPdpEvaluator` in `crates/kernel/src/pdp.rs:789-1290`). Keep only
@@ -308,11 +357,13 @@ Every Community list endpoint (`communities`, `categories`, `topics`, `posts`,
    adding an item would exceed `limit`, stop scanning and mark
    `has_more_visible = true`; never include the overflow item or its identifier
    in `next_cursor`.
-4. **Cursor anchoring:** `next_cursor` is encoded as
-   `v1:<3-char-tag>:<32-hex-uuidv7>` from the last visible item's UUIDv7 only.
-   If there are no visible items in the chunk and no more rows exist, return
-   `next_cursor: null`. Cursor tags are fixed in M2-00 (`com`, `cat`, `top`,
-   `pst`, `cmt`, `rct`, `flw`, `att`, `rpt`, `mod`, `ntf`).
+4. **Cursor anchoring:** `next_cursor` is the unpadded base64url encoding of
+   `v1:<3-char-tag>:<32-hex-uuidv7>`, derived from the last visible item's
+   UUIDv7 only (`crates/contracts/src/pagination.rs:171-253`). When there is no
+   next visible page the field is omitted entirely, not serialized as `null`,
+   matching `skip_serializing_if = "Option::is_none"` and the OpenAPI
+   `type: string` declaration. Cursor tags are fixed in M2-00 (`com`, `cat`,
+   `top`, `pst`, `cmt`, `rct`, `flw`, `att`, `rpt`, `mod`, `ntf`).
 5. **No leakage:** skipped hidden/filtered rows never reveal their existence
    through item counts, cursor values, error details or response timing
    differences beyond normal chunk pagination.

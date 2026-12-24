@@ -83,7 +83,7 @@ domain boundary.
 ### Community typed identifiers
 
 Phase 1 freezes 17 identifier classes with 19 prefixes
-(`crates/contracts/src/id.rs:62-84,167-244`). Community adds 11 planned
+(`crates/contracts/src/id.rs:62-84,186-262`). Community adds 11 planned
 strongly typed identifier classes. Each external identifier is exactly 40
 characters: a three-character lowercase prefix, an underscore and a canonical
 RFC 9562 UUIDv7 with hyphens. Storage uses `core.jixia_uuidv7`. Seeds are
@@ -117,12 +117,67 @@ Every entity below carries three cross-cutting invariants:
    `tenant_id`; a row can never reference another tenant's identifier.
 2. **Actor binding:** every actor column is a `PrincipalId` with a composite
    FK to `core.principals (tenant_id, id) ON DELETE RESTRICT`.
-3. **Optimistic concurrency:** mutable aggregates carry `version: i64` starting
+3. **Optimistic concurrency:** mutable aggregates carry `version: u32` starting
    at 1 and increment on update; a stale version returns `412
-   PRECONDITION_FAILED`.
+   PRECONDITION_FAILED`. SQL stores `version INTEGER NOT NULL DEFAULT 1 CHECK
+   (version >= 1)`; SQLx maps `INT4` to `i32`, and the domain/API uses `u32`
+   validated to be at least 1, matching Phase 1 DTO conventions.
 
 Status values serialize as lowercase `snake_case` in JSON, matching Phase 1
 enum conventions in `crates/contracts/src/state.rs:158-245`.
+
+### Enumerations
+
+These Rust enums map 1:1 to M1-04 SQL CHECK lists and serialize with the
+`snake_case` strings shown:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommunityStatus { Draft, Active, Archived, Deleted }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CategoryStatus { Active, Archived }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopicStatus { Draft, Published, Locked, Hidden, Deleted }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostStatus { Published, Edited, Hidden, Deleted }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentStatus { Published, Hidden, Deleted }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportStatus { Open, UnderReview, Resolved, Dismissed }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentFormat { Markdown, PlainText }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentTargetType { Topic, Post, Comment }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationTargetType {
+    Community, Category, Topic, Post, Comment, Report, ModerationAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportReasonCode { Spam, Harassment, Illegal, Other }
+```
+
+`ReactionTargetType`, `ReactionType`, `FollowTargetType`,
+`AttachmentOwnerType`, `AttachmentStatus` and `ModerationActionType` are
+defined with their entities below and use the same `snake_case` rule.
 
 ### Community
 
@@ -148,7 +203,7 @@ pub struct Community {
     pub deleted_at: Option<UtcTimestamp>,
     pub deleted_by_principal_id: Option<PrincipalId>,
     pub deletion_reason: Option<String>,
-    pub version: i64,
+    pub version: u32,
 }
 ```
 
@@ -163,7 +218,10 @@ Invariants:
 - `visibility` mirrors the bound `core.spaces.visibility`; a change updates
   both rows in one transaction through `SpaceGateway`.
 - `deleted_at`, `deleted_by_principal_id` and `deletion_reason` are present iff
-  `status == Deleted`.
+  `status == Deleted`; `deletion_reason` is 1 to 1000 characters when present.
+- `organization_id` must equal the `organization_id` of the bound `core.spaces`
+  row; enforced by SpaceGateway and by the `communities_space_organization_check`
+  trigger.
 - An `active` Community can never have zero active owners.
 
 ### CommunitySettings
@@ -191,8 +249,10 @@ Invariants:
 - `max_attachment_size_bytes` is in `1..=67_108_864`.
 - `max_attachments_per_post` is in `1..=20`.
 - `max_attachments_per_post > 0` when `allow_attachments` is true.
-- Unknown fields fail deserialization (`#[serde(deny_unknown_fields)]`) and
-  database CHECK validation; settings are never an arbitrary JSON document.
+- Unknown fields fail Rust `#[serde(deny_unknown_fields)]`, strict JSON
+  Schema and Zod validation; the database CHECK validates object shape,
+  `schema_version = 1`, numeric hard caps when present and public-read
+  visibility. Settings are never an arbitrary JSON document.
 - `allow_public_read` may be true only when the bound Space visibility is
   `public`; otherwise update returns `400 VALIDATION_FAILED`.
 
@@ -214,7 +274,7 @@ pub struct Category {
     pub created_by_principal_id: PrincipalId,
     pub created_at: UtcTimestamp,
     pub updated_at: UtcTimestamp,
-    pub version: i64,
+    pub version: u32,
 }
 ```
 
@@ -241,7 +301,7 @@ pub struct Topic {
     pub category_id: CategoryId,
     pub author_principal_id: PrincipalId,
     pub title: String,
-    pub slug: String,
+    pub slug: Slug,
     pub initial_post_id: PostId,
     pub status: TopicStatus,
     pub is_pinned: bool,
@@ -253,7 +313,7 @@ pub struct Topic {
     pub deleted_at: Option<UtcTimestamp>,
     pub deleted_by_principal_id: Option<PrincipalId>,
     pub deletion_reason: Option<String>,
-    pub version: i64,
+    pub version: u32,
 }
 ```
 
@@ -294,7 +354,7 @@ pub struct Post {
     pub deleted_at: Option<UtcTimestamp>,
     pub deleted_by_principal_id: Option<PrincipalId>,
     pub deletion_reason: Option<String>,
-    pub version: i64,
+    pub version: u32,
 }
 ```
 
@@ -303,8 +363,12 @@ Invariants:
 - `content` is 1 to 100,000 characters for `Markdown` or `PlainText`.
 - `topic_id` must belong to the same Community and exists.
 - `is_initial_post` is true only for the Topic's initial Post and is immutable.
-- `status == Edited` requires `edited_at IS NOT NULL`; `status == Deleted`
-  requires all three soft-delete fields; otherwise all three are null.
+- `status == Edited` requires `edited_at IS NOT NULL`. `edited_at` is a
+  monotonic audit timestamp: once set it is retained when a Post moves to
+  `Hidden` or back to `Published`; only the `Edited` status requires it to be
+  non-null. `status == Deleted` requires all three soft-delete fields;
+  otherwise all three are null. `deletion_reason` is 1 to 1000 characters
+  when present.
 - Only the author or a moderator with `community.moderation.execute` may edit
   or delete; edits after a Topic lock are rejected for non-moderators.
 
@@ -329,7 +393,7 @@ pub struct Comment {
     pub deleted_at: Option<UtcTimestamp>,
     pub deleted_by_principal_id: Option<PrincipalId>,
     pub deletion_reason: Option<String>,
-    pub version: i64,
+    pub version: u32,
 }
 ```
 
@@ -343,7 +407,8 @@ Invariants:
   VALIDATION_FAILED` with error mapping `COMMENT_REPLY_DEPTH_EXCEEDED`.
 - Comments are only allowed on Posts in the same Community; a locked or
   deleted Topic rejects comments for non-moderators.
-- Soft-delete fields follow the same iff rule as Post.
+- Soft-delete fields follow the same iff rule as Post; `deletion_reason` is 1
+  to 1000 characters when present.
 
 ### Reaction
 
@@ -362,7 +427,7 @@ pub struct Reaction {
     pub tenant_id: TenantId,
     pub community_id: CommunityId,
     pub target_type: ReactionTargetType,
-    pub target_id: UuidString,
+    pub target_id: AnyEntityId,
     pub principal_id: PrincipalId,
     pub reaction_type: ReactionType,
     pub created_at: UtcTimestamp,
@@ -396,7 +461,7 @@ pub struct Follow {
     pub community_id: CommunityId,
     pub follower_principal_id: PrincipalId,
     pub target_type: FollowTargetType,
-    pub target_id: UuidString,
+    pub target_id: AnyEntityId,
     pub created_at: UtcTimestamp,
 }
 ```
@@ -438,7 +503,7 @@ pub struct Attachment {
     pub deleted_at: Option<UtcTimestamp>,
     pub deleted_by_principal_id: Option<PrincipalId>,
     pub deletion_reason: Option<String>,
-    pub version: i64,
+    pub version: u32,
 }
 ```
 
@@ -453,25 +518,23 @@ Invariants:
   `max_attachment_size_bytes`.
 - `sha256_hex` matches `^[0-9a-f]{64}$`.
 - Upload count per Post must not exceed `max_attachments_per_post`.
-- `status == Deleted` iff soft-delete fields are populated.
+- `status == Deleted` iff soft-delete fields are populated; `deletion_reason`
+  is 1 to 1000 characters when present.
 
 ### Report
 
 Aggregate root; table `community.reports`.
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReportTargetType { Topic, Post, Comment }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub id: ReportId,
     pub tenant_id: TenantId,
     pub community_id: CommunityId,
     pub reporter_principal_id: PrincipalId,
-    pub target_type: ReportTargetType,
-    pub target_id: UuidString,
-    pub reason_code: String,
+    pub target_type: ContentTargetType,
+    pub target_id: AnyEntityId,
+    pub reason_code: ReportReasonCode,
     pub reason_detail: Option<String>,
     pub status: ReportStatus,
     pub reviewed_by_principal_id: Option<PrincipalId>,
@@ -479,18 +542,23 @@ pub struct Report {
     pub created_at: UtcTimestamp,
     pub updated_at: UtcTimestamp,
     pub resolved_at: Option<UtcTimestamp>,
-    pub version: i64,
+    pub version: u32,
 }
 ```
 
 Invariants:
 
-- `reason_code` is one of `spam`, `harassment`, `illegal`, `other`.
+- `reason_code` is one of `spam`, `harassment`, `illegal`, `other`;
+  `target_type` is a `ContentTargetType` (`topic`, `post`, `comment`) and
+  `target_id` is a typed `AnyEntityId` whose prefix matches `target_type`.
 - `reason_detail` is at most 2000 characters and is redacted from events.
 - `target_type` and `target_id` refer to visible content in the same Community
   at creation time; a report does not reveal hidden content existence.
 - `status` is `Open`, `UnderReview`, `Resolved` or `Dismissed`; resolved and
   dismissed states require `resolved_at` and `reviewed_by_principal_id`.
+  `Open` and `UnderReview` require `resolved_at` to be null;
+  `reviewed_by_principal_id` is optional for `UnderReview` (claim/assignment)
+  and null for `Open`.
 - Reports are never physically deleted.
 
 ### ModerationAction
@@ -510,8 +578,8 @@ pub struct ModerationAction {
     pub community_id: CommunityId,
     pub report_id: Option<ReportId>,
     pub actor_principal_id: PrincipalId,
-    pub target_type: ReportTargetType,
-    pub target_id: UuidString,
+    pub target_type: ContentTargetType,
+    pub target_id: AnyEntityId,
     pub action_type: ModerationActionType,
     pub reason: String,
     pub created_at: UtcTimestamp,
@@ -542,7 +610,7 @@ pub struct Notification {
     pub actor_principal_id: Option<PrincipalId>,
     pub notification_type: String,
     pub target_type: NotificationTargetType,
-    pub target_id: UuidString,
+    pub target_id: AnyEntityId,
     pub is_read: bool,
     pub read_at: Option<UtcTimestamp>,
     pub created_at: UtcTimestamp,
@@ -555,6 +623,9 @@ Invariants:
   notification read; cross-principal reads return `404 NOT_FOUND` through
   list filtering or direct object lookup. In M1 the rule is `404 NOT_FOUND`
   for direct access by another principal to avoid existence leak.
+- `target_type` is a `NotificationTargetType` mapping to the seven SQL CHECK
+  values; `target_id` is a typed `AnyEntityId` whose prefix matches
+  `target_type`.
 - `notification_type` matches `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`.
 - `is_read` is true iff `read_at` is populated.
 - Notifications never include message content; `target_id` is resolved through
@@ -697,8 +768,11 @@ stateDiagram-v2
 
 Creating a Topic with its initial Post uses one `PgTenantTx` and three ordered
 steps to avoid a circular insert dependency. The database adds the Topic to
-Post FK as a `DEFERRABLE INITIALLY DEFERRED` constraint and a deferred NOT NULL
-validation, so intermediate state is valid only until commit.
+Post FK as a `DEFERRABLE INITIALLY DEFERRED` constraint and a deferred
+constraint trigger, so intermediate state is valid only until commit. A
+deferred trigger receives the statement-time `NEW` tuple; the trigger function
+must therefore re-query the current `community.topics` row and must not rely
+on `NEW.initial_post_id`.
 
 1. `INSERT INTO community.topics (..., initial_post_id) VALUES (..., NULL)`.
    The Topic row gets its UUIDv7 identifier `topic_id`.
@@ -712,7 +786,12 @@ At commit PostgreSQL checks:
 - the deferrable FK `topics (tenant_id, community_id, id, initial_post_id) ->
   posts (tenant_id, community_id, topic_id, id)` exists and points to the same
   tenant, Community and Topic;
-- the deferred check requires `initial_post_id IS NOT NULL`;
+- the deferred constraint trigger re-queries the current Topic row, requires
+  `initial_post_id IS NOT NULL`, and requires the referenced Post to have
+  `is_initial_post = TRUE`; a Topic pointed at a non-initial Post raises
+  SQLSTATE `23514`;
+- `posts.is_initial_post` is immutable after insert, so a Post cannot be
+  switched to or from the initial role later;
 - `uq_topic_initial_post ON community.posts (tenant_id, topic_id) WHERE
   is_initial_post = TRUE` guarantees at most one initial Post.
 

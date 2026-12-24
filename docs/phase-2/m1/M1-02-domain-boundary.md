@@ -65,7 +65,6 @@ graph TD
     APP --> DB
     CORE --> OUTBOX
     OUTBOX -. "async integration events" .-> CONSUMERS["Future consumers<br/>notification, moderation projections"]
-    DOMAIN -. "no IO dependencies" .-> HTTP
 ```
 
 The boundary is enforced by three mechanisms:
@@ -125,7 +124,6 @@ listed contract. Rows are callers; columns are targets.
 | `attachment` | C read contract | C owner existence query | N | own | N | N | C gateways |
 | `moderation` | C read contract | C content state command | N | N | own | C event | C gateways |
 | `notification` | C read contract | C read redacted DTO | N | N | N | own | C gateways |
-| `forum` writing `community.*` | N | N | N | N | N | N | N |
 | Core Kernel to Community | N | N | N | N | N | N | N |
 
 Allowed communication forms:

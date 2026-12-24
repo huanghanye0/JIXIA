@@ -54,16 +54,21 @@ or add a separate `community-infra` crate and widen `deny.toml` wrappers.
   depends on `sqlx`, and `apps/server` continues to be forbidden from
   referencing `jixia_kernel::sqlx` as enforced by
   `scripts/verify_contracts.py:2607-2612`.
-- Three M2-00 Core prerequisites are required before M2 implementation:
+- Four M2-00 Core prerequisite groups are required before M2 implementation:
   1. Extract `*_in_tx(&mut PgTenantTx, ...)` variants from
-     `space_service` and `resource_service` so Community use cases can create
-     or update Spaces and register Resources atomically.
+     `space_service`, `resource_service`, `membership_service` and
+     `rbac_service` so Community use cases can create/update Spaces, register
+     Resources, manage membership and bind roles atomically.
   2. Extend `crates/contracts` with the 11 Community ID prefixes, `EntityType`,
      `EventOperation`, `AnyEntityId` variants and `CursorEntity` tags while
      preserving the two-segment `event_type` rule.
   3. Thread a per-request `correlation_id` through `AuthenticatedSession` to
      `Problem.trace_id`, `core.audit_logs.correlation_id` and
      `core.outbox_events.correlation_id`.
+  4. Grant `DELETE` on `core.principal_role_assignments` to `jixia_app`,
+     harden the PDP so Space-scope assignments require active membership, and
+     register the 25 Community capabilities (plus public-Space and notification
+     read scoping) in `crates/domain-authz`.
 - Community use cases never begin nested independent transactions and never
   implement distributed compensation.
 

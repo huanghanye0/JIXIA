@@ -21,8 +21,13 @@ for agents and `svc_` for services. `PrincipalId::parse` rejects prefix and
 kind mismatches, and every Core table references principals through
 `(tenant_id, principal_id)` composite foreign keys, including
 `core.space_memberships` (`contracts/database/v1/core-schema.sql:163-164`),
-`core.audit_logs` (`contracts/database/v1/core-schema.sql:373-374`) and
-`core.outbox_events` (`contracts/database/v1/core-schema.sql:418,426-427`).
+`core.principal_role_assignments`
+(`contracts/database/v1/core-schema.sql:284-285`) and `core.outbox_events`
+(`contracts/database/v1/core-schema.sql:418,426-427`). `core.audit_logs`
+stores `actor_principal_id` and `delegated_by_principal_id` as typed
+`core.jixia_uuidv7` values but deliberately has **no** foreign key to
+`core.principals` (`contracts/database/v1/core-schema.sql:369-384`); audit
+retention must not be blocked by principal lifecycle.
 The authentication boundary produces `AuthenticatedSession` with
 `TenantContext { tenant_id, actor_principal_id }`
 (`crates/kernel-boundary/src/lib.rs:80-100`,
@@ -77,8 +82,10 @@ authorization and audit rules.
   define the 19 prefixes and `PrincipalId` with `usr_`, `agt_`, `svc_` kinds.
 - `contracts/database/v1/core-schema.sql:29-45` defines `core.principals` with
   `kind IN ('human','agent','service')` and `status`.
-- `contracts/database/v1/core-schema.sql:373-381` binds audit actors to
-  principals and tenant through composite FKs.
+- `contracts/database/v1/core-schema.sql:369-384` shows audit actors are
+  stored as `core.jixia_uuidv7` columns without principal foreign keys;
+  `core.principal_role_assignments` and `core.outbox_events` are the principal
+  composite-FK examples (`contracts/database/v1/core-schema.sql:284-285,426-427`).
 - `crates/kernel/src/auth/mod.rs:36-41` shows `AuthenticatedSession` carrying
   `TenantContext` and `Principal`.
 - `docs/plan/phase-1-evidence.md` records that all 17 identifier classes and 19

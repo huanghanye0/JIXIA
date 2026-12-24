@@ -37,6 +37,12 @@ pub trait TenantScopedTx {
     fn actor_principal_id(&self) -> PrincipalId;
 }
 
+/// Per-write attribution passed to every mutating gateway/helper.
+pub struct WriteAttribution<'a> {
+    pub delegated_by_principal_id: Option<PrincipalId>,
+    pub correlation_id: &'a UuidString,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommunityError {
     Denied { code: ErrorCode, detail: &'static str },
@@ -56,15 +62,25 @@ Gateway matrix:
 | `PrincipalContextGateway` | read | `core.principals` | Same `PgTenantTx` for write attribution |
 | `OrganizationGateway` | read | `core.organizations` | Same `PgTenantTx` |
 | `SpaceGateway` | read/write | `core.spaces` | Same `PgTenantTx`; `*_in_tx` prerequisite |
-| `MembershipGateway` | read/write | `core.space_memberships`, `core.roles`, `core.principal_role_assignments` | Same `PgTenantTx` |
+| `MembershipGateway` | read/write | `core.space_memberships`, `core.roles`, `core.permissions`, `core.role_permissions`, `core.principal_role_assignments` | Same `PgTenantTx`; M2-00 P4 helpers and assignment `DELETE` grant |
 | `AuthorizationGateway` | decision | PEP/PDP tables read; denial audit via `audit_pool` | Consumes `PgTenantTx` |
-| `ResourceGateway` | write/read | `core.resources` | Same `PgTenantTx`; `*_in_tx` prerequisite |
+| `ResourceGateway` | write/read | `core.resources` | Same `PgTenantTx`; `*_in_tx` prerequisites for register and status update |
 | `AuditGateway` | write | `core.audit_logs`, `core.outbox_events` | Same `PgTenantTx` |
 | `OutboxGateway` | write | `core.outbox_events` | Same `PgTenantTx` |
 
 The Community layer must never call SQL against `core.*` outside these eight
 gateway implementations and must never write `core.*` tables directly from
 submodule repositories.
+
+Port signature convention: the drafts below use `async fn` for readability,
+but the workspace denies all warnings, and `async fn` in an effectively public
+trait triggers the `async_fn_in_trait` lint. The implementation in
+`crates/domain-community` must therefore declare these as
+`fn method(...) -> impl Future<Output = Result<...>> + Send` (RPITIT), or keep
+the port trait crate-private. No `#[allow(...)]` is permitted. Port value
+types come only from `jixia-contracts` and `jixia-kernel-boundary`; the
+domain crate has no direct `uuid` dependency, so identifiers use
+`UuidString`/`AnyEntityId` and never `uuid::Uuid`.
 
 ## PrincipalContextGateway
 
@@ -171,6 +187,7 @@ pub trait SpaceGateway {
     async fn create_space_in_tx<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         space_id: SpaceId,
         request: NewCommunitySpace,
     ) -> Result<SpaceRef, CommunityError>;
@@ -190,6 +207,7 @@ pub trait SpaceGateway {
     async fn update_visibility_in_tx<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         space_id: SpaceId,
         visibility: Visibility,
     ) -> Result<SpaceRef, CommunityError>;
@@ -197,6 +215,7 @@ pub trait SpaceGateway {
     async fn transition_status_in_tx<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         space_id: SpaceId,
         next: SpaceStatus,
     ) -> Result<SpaceRef, CommunityError>;
@@ -205,8 +224,20 @@ pub trait SpaceGateway {
 
 Contract rules:
 
+- Every mutating gateway method takes `WriteAttribution`, which carries the
+  PDP-derived `delegated_by_principal_id` and the request `correlation_id`.
+  Implementations must not accept either value from a client request.
 - `create_space_in_tx` validates the organization through Core rules, inserts
-  into `core.spaces` and never modifies `core.spaces` from Community SQL.
+  into `core.spaces`, inserts the default `core.space_configurations` row
+  (`require_approval_for_high_risk = TRUE`, `allow_agent_autonomy = FALSE`)
+  exactly as `crates/kernel/src/space_service.rs:429-443` does, and never
+  modifies `core.spaces` from Community SQL. Omitting the configuration row
+  would silently disable the Agent high-risk `RequireApproval` policy.
+- `create_space_in_tx` is pure persistence: it writes no audit row, no outbox
+  event and no idempotency record. The caller (Core public service or the
+  Community orchestrator) records the allowed write and idempotency entry
+  once, with the shared request `correlation_id`. `register_resource_in_tx`
+  follows the same rule.
 - `lock_space_for_share` uses `FOR SHARE`; `lock_space_for_mutation` uses
   `FOR NO KEY UPDATE` matching `crates/kernel/src/space_service.rs:123-150`.
 - `transition_status_in_tx` delegates to the frozen Core Space state machine
@@ -262,6 +293,7 @@ pub trait MembershipGateway {
     async fn ensure_active_space_member<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         space_id: SpaceId,
         organization_id: OrganizationId,
         principal_id: PrincipalId,
@@ -270,6 +302,7 @@ pub trait MembershipGateway {
     async fn leave_space<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         space_id: SpaceId,
         principal_id: PrincipalId,
     ) -> Result<(), CommunityError>;
@@ -277,6 +310,7 @@ pub trait MembershipGateway {
     async fn ensure_space_role<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         space_id: SpaceId,
         organization_id: OrganizationId,
         role_name: CommunityRoleName,
@@ -285,6 +319,7 @@ pub trait MembershipGateway {
     async fn assign_space_role<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         space_id: SpaceId,
         organization_id: OrganizationId,
         principal_id: PrincipalId,
@@ -294,6 +329,7 @@ pub trait MembershipGateway {
     async fn revoke_space_role<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         space_id: SpaceId,
         principal_id: PrincipalId,
         role_name: CommunityRoleName,
@@ -310,19 +346,39 @@ pub trait MembershipGateway {
 
 Contract rules:
 
-- `ensure_active_space_member` inserts or reactivates a `core.space_memberships`
-  row with `status = 'active'` and matching `organization_id = core.spaces.
-  organization_id`; it never writes a duplicate membership table in
-  `community`.
+- `ensure_active_space_member` follows the frozen `MembershipStatus` state
+  machine (`crates/contracts/src/state.rs:87-104`), where `left` and `revoked`
+  are terminal: an existing `invited` or `suspended` row is transitioned to
+  `active` (`invited -> active`, `suspended -> active`); if the principal has
+  no non-terminal row, a new `core.space_memberships` row is inserted with
+  `status = 'invited'` and immediately transitioned to `active` in the same
+  transaction, using the two legal steps instead of resurrecting a terminal
+  row. `organization_id` is copied from `core.spaces.organization_id`. The
+  gateway never writes a duplicate membership table in `community` and never
+  issues `UPDATE ... SET status = 'active'` against a `left` or `revoked` row.
 - `ensure_space_role` finds or creates a `core.roles` row with
   `scope_kind = 'space'`, the Space `organization_id` and `space_id`, and the
   exact `community_*` name.
 - `assign_space_role` and `revoke_space_role` manage
-  `core.principal_role_assignments` with matching three-branch scope columns;
-  role capability bindings use `core.permissions` + `core.role_permissions`.
-- `leave_space` transitions membership to `left` or `revoked`; rows are never
-  deleted. `list_active_role_holders` joins active memberships and active
-  assignments in ascending principal UUID order.
+  `core.principal_role_assignments` with matching three-branch scope columns.
+  `revoke_space_role` deletes the exact `(tenant_id, principal_id, role_id,
+  scope_kind = 'space', organization_id, space_id)` row; this requires the
+  M2-00 P4 `DELETE` grant on `core.principal_role_assignments`, because the
+  frozen Phase 1 grants give `jixia_app` only `SELECT, INSERT, UPDATE`
+  (`contracts/database/v1/core-schema.sql:438-459`).
+- `ensure_space_role` also binds the 25 Community capabilities to the four
+  `community_*` roles through `core.permissions` and `core.role_permissions`
+  in the same transaction (`bind_role_permissions_in_tx`, M2-00 P4). Without
+  that binding every Community capability check returns
+  `Deny(CapabilityNotGranted)`.
+- `leave_space` transitions membership to `left` or `revoked` and deletes the
+  principal's Space-scoped role assignments in the same transaction; rows are
+  never deleted from `core.space_memberships`. `list_active_role_holders`
+  joins active memberships and Space-scoped assignments in ascending
+  principal UUID order.
+- The M2-00 P4 grant and the additional PDP hardening (space-scope explicit
+  RBAC counts only when an active `core.space_memberships` row exists) are
+  both required; either alone would leave a revocation bypass.
 - Community never writes `core.roles` names outside the four frozen
   `community_*` names.
 
@@ -339,7 +395,7 @@ pub struct CommunityAuthorizationRequest {
     pub capability_id: CapabilityId,
     pub action: &'static str,
     pub resource_kind: ResourceKind,
-    pub resource_id: uuid::Uuid,
+    pub resource_id: Option<UuidString>,
     pub scope: ResourceScope,
 }
 
@@ -363,9 +419,9 @@ pub trait AuthorizationGateway {
         requests: &[CommunityAuthorizationRequest],
     ) -> Result<Vec<Decision>, CommunityError>;
 
-    async fn trim_visible<Tx: TenantScopedTx>(
+    async fn trim_visible(
         &self,
-        tx: &mut Tx,
+        tx: &mut Self::Tx,
         requests: &[CommunityAuthorizationRequest],
     ) -> Result<Vec<bool>, CommunityError>;
 }
@@ -414,12 +470,14 @@ pub trait ResourceGateway {
     async fn register_in_tx<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         registration: ResourceRegistration,
     ) -> Result<ResourceId, CommunityError>;
 
     async fn update_status_in_tx<Tx: TenantScopedTx>(
         &self,
         tx: &mut Tx,
+        detail: WriteAttribution<'_>,
         resource_id: ResourceId,
         status: ResourceStatus,
     ) -> Result<(), CommunityError>;
@@ -448,8 +506,8 @@ Contract rules:
 
 ## AuditGateway
 
-Records an allowed write with its allow audit row and primary outbox event in
-the caller's transaction. It wraps
+Records a Community aggregate allowed write with its allow audit row and
+outbox event in the caller's transaction. It wraps
 `record_allowed_write_attributed` (`crates/kernel/src/outbox/repository.rs:68-107`)
 so the business row, `decision = 'allow'` audit row, `event_id` linkage and
 outbox row commit or roll back together.
@@ -461,7 +519,7 @@ pub struct AllowedCommunityWrite<'a> {
     pub entity_id: AnyEntityId,
     pub operation: EventOperation,
     pub resource_kind: &'a str,
-    pub resource_id: uuid::Uuid,
+    pub resource_id: Option<UuidString>,
     pub correlation_id: UuidString,
 }
 
@@ -486,10 +544,27 @@ Contract rules:
 
 - `record_allowed_write_attributed` is called only after `authorize` returned
   `Allow` and after all business rows are written; it writes both the allow
-  audit row and the primary outbox event through one Core helper invocation.
-- `action` is the primary `event_type` (two-segment), `reason_code` is
-  `authz.allow`, `decision` is `allow`; `resource_kind` identifies the Community
-  entity kind and `resource_id` carries the Community entity UUID.
+  audit row and the outbox event through one Core helper invocation. Core
+  `*_in_tx` helpers write their own Core-entity pair; Community orchestration
+  must not duplicate those pairs.
+- Phase 1 `record_allowed_write_attributed`
+  (`crates/kernel/src/outbox/repository.rs:68-107`) returns `EventId` and uses
+  the request-independent correlation value it generates internally. The
+  M2-00 P3 extended helper
+  `record_allowed_write_attributed_with_correlation` accepts the request
+  `correlation_id` and returns `AllowedWriteRecord { event_id, audit_log_id,
+  correlation_id }`; `AuditLogId` is generated inside the helper and currently
+  discarded. Until P3 lands, `AllowedWriteRecord.audit_log_id` is populated by
+  that extended helper only.
+- `action` is exactly the two-segment `event_type`; Phase 1 binds
+  `core.audit_logs.action` to `event_type.as_str()`
+  (`crates/kernel/src/outbox/repository.rs:75,99`). Use a valid two-segment
+  event such as `community.updated` for the owner-transfer write. A distinct
+  three-segment audit action would require an M2-00 overload with an
+  independent `action` argument, which is not part of M1.
+- `reason_code` is `authz.allow`, `decision` is `allow`; `resource_kind`
+  identifies the Community entity kind and `resource_id` carries the Community
+  entity identifier when the target resource row is already registered.
 - `delegated_by_principal_id` comes only from `AuthorizedTx`.
 - It never records `deny` or `require_approval`; those are PEP responsibilities.
 - `core.audit_logs` has no metadata column; no extra JSON is attached to audit
@@ -602,15 +677,24 @@ Create-Community atomic sequence detail:
    confirms tenant-admin or organization manager authority.
 3. `OrganizationGateway::load_active_organization` locks the organization row
    with `FOR SHARE`.
-4. `SpaceGateway::create_space_in_tx` inserts the bound Space in the same
-   transaction (M2-00).
-5. `MembershipGateway` makes the caller an active Space member, creates the
-   four `community_*` roles and assigns the owner role.
+4. `SpaceGateway::create_space_in_tx` inserts the bound Space and its default
+   `core.space_configurations` row, then writes its own `space.created` allow
+   audit/outbox pair with the request `correlation_id` (M2-00 P1).
+5. `MembershipGateway` makes the caller an active Space member (via the frozen
+   `MembershipStatus` transitions), creates the four `community_*` roles,
+   binds the 25 Community capabilities through `core.permissions` and
+   `core.role_permissions` (`bind_role_permissions_in_tx`), and assigns the
+   owner role.
 6. Community inserts `community.communities` with `owner_principal_id`.
 7. `ResourceGateway::register_in_tx` registers `core.resources` with
-   `resource_kind = 'community'` and `resource_scope = 'space'`.
-8. `AuditGateway::record_allowed_write_attributed` writes the allow audit and
-   `community.created` event atomically.
+   `resource_kind = 'community'` and `resource_scope = 'space'`, then writes
+   its own `resource.created` allow audit/outbox pair with the same
+   `correlation_id` (M2-00 P1).
+8. `AuditGateway::record_allowed_write_attributed` writes the
+   `community.created` allow audit/outbox pair. One Create-Community command
+   therefore produces three pairs (`space.created`, `resource.created`,
+   `community.created`) sharing one correlation id and one idempotency record;
+   no pair is duplicated by a nested helper and its caller.
 9. Commit. Any failure rolls back all rows and no partial Community exists.
 
 Rules enforced at the boundary:
@@ -626,8 +710,12 @@ Rules enforced at the boundary:
 
 ## M2-00 Core prerequisites interfaces
 
-Three prerequisites are required before Community implementation starts. They
-are documented here as interface contracts; M1 changes no Core code.
+Four prerequisite groups are required before Community implementation starts.
+They are documented here as interface contracts; M1 changes no Core code.
+P1 covers shared-transaction Core helpers, P2 contract identifier/event/cursor
+extensions, P3 request correlation propagation, and P4 Core authorization and
+role plumbing (role-assignment delete grant, membership-consistent RBAC
+lookup, Community capability registration).
 
 ### P1: Shared-transaction Core services
 
@@ -636,15 +724,21 @@ existing HTTP behavior and `pub(crate)` visibility:
 
 ```rust
 // crates/kernel/src/space_service.rs (M2-00 draft)
+// space_id is generated by the caller so the Topic/Community orchestration can
+// reference it before insert; the helper inserts the default
+// core.space_configurations row alongside core.spaces.
 pub(crate) async fn create_space_in_tx(
     tx: &mut PgTenantTx<'_>,
     actor: &PrincipalSnapshot,
+    detail: WriteAttribution<'_>,
+    space_id: SpaceId,
     request: SpaceCreateRequest,
 ) -> Result<Space, KernelError>;
 
 pub(crate) async fn update_space_visibility_in_tx(
     tx: &mut PgTenantTx<'_>,
     actor: &PrincipalSnapshot,
+    detail: WriteAttribution<'_>,
     space_id: SpaceId,
     visibility: Visibility,
 ) -> Result<Space, KernelError>;
@@ -652,6 +746,7 @@ pub(crate) async fn update_space_visibility_in_tx(
 pub(crate) async fn transition_space_in_tx(
     tx: &mut PgTenantTx<'_>,
     actor: &PrincipalSnapshot,
+    detail: WriteAttribution<'_>,
     space_id: SpaceId,
     next: SpaceStatus,
 ) -> Result<Space, KernelError>;
@@ -660,15 +755,40 @@ pub(crate) async fn transition_space_in_tx(
 pub(crate) async fn register_resource_in_tx(
     tx: &mut PgTenantTx<'_>,
     actor: &PrincipalSnapshot,
+    detail: WriteAttribution<'_>,
     registration: ResourceRegistration,
 ) -> Result<Resource, KernelError>;
+
+pub(crate) async fn update_resource_status_in_tx(
+    tx: &mut PgTenantTx<'_>,
+    actor: &PrincipalSnapshot,
+    detail: WriteAttribution<'_>,
+    resource_id: ResourceId,
+    status: ResourceStatus,
+) -> Result<Resource, KernelError>;
+
+// WriteAttribution is the shared port-level struct defined in Gateway overview.
 ```
+
+The helper split is deliberate: each `*_in_tx` function owns its row writes,
+validation and exactly one allow audit/outbox pair for the Core entity it
+touches, using `WriteAttribution` for the delegated-by and correlation values.
+Helpers never write idempotency records; the public Core service or the
+Community orchestrator owns idempotency persistence. This matches Phase 1
+`space_service::create_space` and `resource_service::create_resource`, which
+already write one audit row and one outbox event each. Community orchestration
+therefore does not duplicate the `space.created` or `resource.created` pair;
+`AuditGateway` is used only for Community aggregate writes.
 
 Acceptance for P1: existing public `create_space`, `create_resource` and
 update/transition functions delegate to these helpers by beginning one
-`PgTenantTx` and calling the helper; no change to HTTP status codes, audit or
-outbox rows; existing kernel tests remain green; `PgTenantTx::executor` stays
-`pub(crate)` and `deny.toml` wrappers stay unchanged.
+`PgTenantTx` and calling the helper; the public functions and helpers still
+write exactly one audit row and one outbox event per Core entity;
+`create_space_in_tx` also inserts the default `core.space_configurations` row;
+`update_resource_status_in_tx` exists because Phase 1 `resource_service.rs`
+has no status-update path; existing kernel tests remain green;
+`PgTenantTx::executor` stays `pub(crate)` and `deny.toml` wrappers stay
+unchanged.
 
 ### P2: Contract enum, identifier and cursor extensions
 
@@ -724,7 +844,17 @@ pub struct AuthenticatedSession {
 // Problem.trace_id = Some(correlation_id.to_string())
 
 // crates/kernel/src/outbox/repository.rs (M2-00 draft)
-// record_allowed_write_attributed_with_correlation(..., correlation_id: UuidString)
+// pub(crate) async fn record_allowed_write_attributed_with_correlation(
+//     executor: &mut PgConnection,
+//     tenant_id: TenantId,
+//     actor: &PrincipalSnapshot,
+//     delegated_by_principal_id: Option<PrincipalId>,
+//     correlation_id: &UuidString,
+//     write: AllowedWrite,
+// ) -> Result<(EventId, AuditLogId), KernelError>;
+//
+// The AuditLogId is generated inside the helper and returned instead of being
+// discarded, which satisfies AuditGateway::AllowedWriteRecord.
 ```
 
 Acceptance for P3: every HTTP Problem response carries a non-null `trace_id`;
@@ -732,6 +862,88 @@ every allowed audit row and outbox event from one request shares the same
 `correlation_id`; denial and approval audit rows written through `audit_pool`
 also use the request correlation identifier; no client-supplied tenant or
 principal header is trusted.
+
+### P4: Authorization and role plumbing
+
+Community role revocation and Community capability evaluation need Core-side
+changes that do not alter the 17 frozen tables:
+
+```sql
+-- M2-00 incremental migration applied before migrations/0006_community_schema.sql
+GRANT DELETE ON core.principal_role_assignments TO jixia_app;
+```
+
+```rust
+// crates/kernel/src/membership_service.rs (M2-00 draft)
+pub(crate) async fn ensure_active_membership_in_tx(
+    tx: &mut PgTenantTx<'_>,
+    detail: WriteAttribution<'_>,
+    space_id: SpaceId,
+    principal_id: PrincipalId,
+) -> Result<MembershipId, KernelError>;
+
+pub(crate) async fn leave_space_in_tx(
+    tx: &mut PgTenantTx<'_>,
+    detail: WriteAttribution<'_>,
+    space_id: SpaceId,
+    principal_id: PrincipalId,
+) -> Result<(), KernelError>;
+
+// crates/kernel/src/rbac_service.rs (M2-00 draft)
+pub(crate) async fn ensure_space_role_in_tx(
+    tx: &mut PgTenantTx<'_>,
+    detail: WriteAttribution<'_>,
+    space_id: SpaceId,
+    role_name: &str,
+) -> Result<RoleId, KernelError>;
+
+pub(crate) async fn bind_role_permissions_in_tx(
+    tx: &mut PgTenantTx<'_>,
+    detail: WriteAttribution<'_>,
+    role_id: RoleId,
+    capability_ids: &[CapabilityId],
+) -> Result<(), KernelError>;
+
+pub(crate) async fn assign_space_role_in_tx(
+    tx: &mut PgTenantTx<'_>,
+    detail: WriteAttribution<'_>,
+    space_id: SpaceId,
+    principal_id: PrincipalId,
+    role_id: RoleId,
+) -> Result<RoleId, KernelError>;
+
+pub(crate) async fn revoke_role_assignment_in_tx(
+    tx: &mut PgTenantTx<'_>,
+    detail: WriteAttribution<'_>,
+    space_id: SpaceId,
+    principal_id: PrincipalId,
+    role_id: RoleId,
+) -> Result<(), KernelError>;
+```
+
+```rust
+// crates/domain-authz/src/catalog.rs (M2-00 draft)
+// CAPABILITY_CATALOG gains the 25 three-segment Community entries with their
+// default_risk and denied_audit_action values.
+
+// crates/domain-authz/src/structural.rs (M2-00 draft)
+// SPACE_READ_CAPABILITIES gains community.profile.read so public-Space and
+// active-member reads evaluate identically to Core space reads.
+// Message notifications are recipient scoped: community.notification.read is
+// granted only when the PDP request resource is the caller's own
+// notifications scope, never as a Space-wide structural capability.
+```
+
+P4 acceptance: `jixia_app` can delete a Space-scoped
+`core.principal_role_assignments` row and the grant is asserted by the RLS
+verification script; the PDP space-scope RBAC lookup counts explicit
+assignments only when `core.space_memberships.status = 'active'` for that
+Space (so a revoked member cannot retain capabilities); the 25 Community
+capabilities are registered with `CapabilitySpec` entries and
+`community.profile.read` is in the public-Space read set; the
+`docs/decisions/0015-community-delegates-membership-to-core.md` statement that
+no structural built-in list is silently extended is satisfied by making this
+an explicit, tested M2-00 change. Existing Phase 1 capability tests stay green.
 
 ## Related documents
 

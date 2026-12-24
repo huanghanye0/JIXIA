@@ -1106,6 +1106,22 @@ def check_m1_negative_cases(failures: list[str]) -> None:
             "broken markdown anchor in docs/phase-2/m1/M1-12-acceptance-report.md: M1-03-domain-model.md#no-such-heading",
         )
     )
+    cases.append(
+        (
+            "m1_decisions_readme_missing_adr_link",
+            Path("docs/decisions/README.md"),
+            remove_links_to_document("0013-community-bounded-context.md"),
+            "docs/decisions/README.md missing link to docs/decisions/0013-community-bounded-context.md",
+        )
+    )
+    cases.append(
+        (
+            "m1_adr_missing_evidence_section",
+            Path("docs/decisions/0013-community-bounded-context.md"),
+            lambda text: text.replace("## Evidence\n", "", 1),
+            "docs/decisions/0013-community-bounded-context.md missing section: Evidence",
+        )
+    )
     for name, relative_path, mutate, expected in cases:
         with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
             snapshot = copy_snapshot(Path(temp))
@@ -1248,6 +1264,7 @@ def main() -> int:
         + len(M1_DOC_PATHS)
         + len(M1_DOC_PATHS) - 1
         + 1
+        + 2
         + 2
     )
     print(f"NEGATIVE_GUARDRAIL_SUITE_OK cases={total_cases} baseline=valid")
