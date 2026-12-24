@@ -9,6 +9,7 @@ than accepting it or crashing.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -1007,6 +1008,163 @@ def check_domain_events_boundaries(failures: list[str]) -> None:
                 print(f"NEGATIVE_DOMAIN_EVENTS_REJECTED case={name} rc={result.returncode}")
 
 
+M1_DOC_PATHS = [
+    Path("docs/phase-2/m1/README.md"),
+    Path("docs/phase-2/m1/M1-01-core-implementation-audit.md"),
+    Path("docs/phase-2/m1/M1-02-domain-boundary.md"),
+    Path("docs/phase-2/m1/M1-03-domain-model.md"),
+    Path("docs/phase-2/m1/M1-04-database-design.md"),
+    Path("docs/phase-2/m1/M1-05-core-integration-contracts.md"),
+    Path("docs/phase-2/m1/M1-06-authorization-design.md"),
+    Path("docs/phase-2/m1/M1-07-domain-events.md"),
+    Path("docs/phase-2/m1/M1-08-api-contracts.md"),
+    Path("docs/phase-2/m1/M1-09-test-strategy.md"),
+    Path("docs/phase-2/m1/M1-10-architecture-review.md"),
+    Path("docs/phase-2/m1/M1-12-acceptance-report.md"),
+]
+
+M1_ADR_PATHS = [
+    Path("docs/decisions/0013-community-bounded-context.md"),
+    Path("docs/decisions/0014-community-space-one-to-one-mapping.md"),
+    Path("docs/decisions/0015-community-delegates-membership-to-core.md"),
+    Path("docs/decisions/0016-principal-as-unified-community-actor.md"),
+    Path("docs/decisions/0017-core-authorization-single-enforcement-point.md"),
+    Path("docs/decisions/0018-community-owned-business-data-schema.md"),
+    Path("docs/decisions/0019-separate-topic-post-comment-aggregates.md"),
+    Path("docs/decisions/0020-bounded-community-settings-model.md"),
+    Path("docs/decisions/0021-postgresql-composite-ownership-constraints.md"),
+    Path("docs/decisions/0022-community-events-via-core-outbox.md"),
+    Path("docs/decisions/0023-community-modular-monolith-boundary.md"),
+    Path("docs/decisions/0024-defer-plugin-runtime-in-community-m1.md"),
+]
+
+
+def remove_links_to_document(document_name: str) -> Callable[[str], str]:
+    pattern = re.compile(r"\]\(" + re.escape(document_name) + r"(?:#[^)]*)?\)")
+
+    def mutate(text: str) -> str:
+        mutated = pattern.sub("](README.md)", text)
+        if mutated == text:
+            raise AssertionError(f"no markdown links to remove for {document_name}")
+        return mutated
+
+    return mutate
+
+
+def check_m1_negative_cases(failures: list[str]) -> None:
+    cases: list[tuple[str, Path, Callable[[str], str] | None, str]] = []
+    for path in M1_ADR_PATHS:
+        cases.append(
+            (
+                f"m1_missing_adr_{path.stem}",
+                path,
+                None,
+                f"required file missing: {path.as_posix()}",
+            )
+        )
+    for path in M1_DOC_PATHS:
+        cases.append(
+            (
+                f"m1_missing_doc_{path.stem}",
+                path,
+                None,
+                f"required file missing: {path.as_posix()}",
+            )
+        )
+    for path in M1_DOC_PATHS:
+        if path.name == "README.md":
+            continue
+        cases.append(
+            (
+                f"m1_unlinked_doc_{path.stem}",
+                Path("docs/phase-2/m1/README.md"),
+                remove_links_to_document(path.name),
+                f"docs/phase-2/m1/README.md missing link to {path.as_posix()}",
+            )
+        )
+    cases.append(
+        (
+            "m1_cjk_doc_text",
+            Path("docs/phase-2/m1/M1-02-domain-boundary.md"),
+            lambda text: text + "\n\nCJK probe: \u8bed\u8a00\u68c0\u67e5\n",
+            "CJK text found in repository files: docs/phase-2/m1/M1-02-domain-boundary.md",
+        )
+    )
+    cases.append(
+        (
+            "m1_broken_relative_link",
+            Path("docs/phase-2/m1/M1-02-domain-boundary.md"),
+            lambda text: text + "\n[broken](missing-document.md)\n",
+            "broken markdown link in docs/phase-2/m1/M1-02-domain-boundary.md: missing-document.md",
+        )
+    )
+    cases.append(
+        (
+            "m1_broken_anchor",
+            Path("docs/phase-2/m1/M1-12-acceptance-report.md"),
+            lambda text: text + "\n[broken anchor](M1-03-domain-model.md#no-such-heading)\n",
+            "broken markdown anchor in docs/phase-2/m1/M1-12-acceptance-report.md: M1-03-domain-model.md#no-such-heading",
+        )
+    )
+    cases.append(
+        (
+            "m1_decisions_readme_missing_adr_link",
+            Path("docs/decisions/README.md"),
+            remove_links_to_document("0013-community-bounded-context.md"),
+            "docs/decisions/README.md missing link to docs/decisions/0013-community-bounded-context.md",
+        )
+    )
+    cases.append(
+        (
+            "m1_adr_missing_evidence_section",
+            Path("docs/decisions/0013-community-bounded-context.md"),
+            lambda text: text.replace("## Evidence\n", "", 1),
+            "docs/decisions/0013-community-bounded-context.md missing section: Evidence",
+        )
+    )
+    for name, relative_path, mutate, expected in cases:
+        with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
+            snapshot = copy_snapshot(Path(temp))
+            target = snapshot / relative_path
+            if mutate is None:
+                target.unlink()
+            else:
+                original = target.read_text(encoding="utf-8")
+                try:
+                    mutated = mutate(original)
+                except AssertionError as error:
+                    failures.append(f"{name}: mutation setup failed: {error}")
+                    continue
+                if mutated == original:
+                    failures.append(f"{name}: mutation did not change {relative_path}")
+                    continue
+                target.write_text(mutated, encoding="utf-8")
+            result = run_guardrails(snapshot)
+            combined = result.stdout + result.stderr
+            if result.returncode == 0:
+                failures.append(
+                    f"{name}: guardrails accepted a forbidden mutation (rc=0, ALL CONTRACT GUARDRAILS PASSED)"
+                )
+                continue
+            if "Traceback" in combined or "AttributeError" in combined:
+                failures.append(
+                    f"{name}: guardrails crashed instead of recording a controlled failure"
+                )
+                continue
+            if "CONTRACT GUARDRAILS FAILED" not in result.stdout:
+                failures.append(
+                    f"{name}: guardrails failed without CONTRACT GUARDRAILS FAILED output "
+                    f"(rc={result.returncode})"
+                )
+                continue
+            if expected not in result.stdout:
+                failures.append(
+                    f"{name}: expected failure text {expected!r} not reported"
+                )
+                continue
+            print(f"NEGATIVE_M1_REJECTED case={name} rc={result.returncode}")
+
+
 def check_legacy_guard_negative_cases(failures: list[str]) -> None:
     cases = [
         (
@@ -1073,6 +1231,7 @@ def main() -> int:
     check_server_sqlx_guard_cases(failures)
     check_evidence_negative_cases(failures)
     check_wave3_contract_negative_cases(failures)
+    check_m1_negative_cases(failures)
     for name, mutate in CASES:
         check_negative_case(name, mutate, failures)
     for name, mutate in CASES_0003:
@@ -1101,6 +1260,12 @@ def main() -> int:
         + 5
         + len(SERVER_SQLX_REJECT_CASES)
         + len(SERVER_SQLX_ALLOW_CASES)
+        + len(M1_ADR_PATHS)
+        + len(M1_DOC_PATHS)
+        + len(M1_DOC_PATHS) - 1
+        + 1
+        + 2
+        + 2
     )
     print(f"NEGATIVE_GUARDRAIL_SUITE_OK cases={total_cases} baseline=valid")
     return 0

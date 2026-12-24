@@ -145,6 +145,33 @@ ADR_FILES = [
     "docs/decisions/0010-self-hosted-bootstrap-and-pre-auth-boundary.md",
     "docs/decisions/0011-outbox-dispatch-and-retention.md",
     "docs/decisions/0012-audit-retention-and-phase1-hardening.md",
+    "docs/decisions/0013-community-bounded-context.md",
+    "docs/decisions/0014-community-space-one-to-one-mapping.md",
+    "docs/decisions/0015-community-delegates-membership-to-core.md",
+    "docs/decisions/0016-principal-as-unified-community-actor.md",
+    "docs/decisions/0017-core-authorization-single-enforcement-point.md",
+    "docs/decisions/0018-community-owned-business-data-schema.md",
+    "docs/decisions/0019-separate-topic-post-comment-aggregates.md",
+    "docs/decisions/0020-bounded-community-settings-model.md",
+    "docs/decisions/0021-postgresql-composite-ownership-constraints.md",
+    "docs/decisions/0022-community-events-via-core-outbox.md",
+    "docs/decisions/0023-community-modular-monolith-boundary.md",
+    "docs/decisions/0024-defer-plugin-runtime-in-community-m1.md",
+]
+
+EXPECTED_PHASE2_M1_DOCS = [
+    "docs/phase-2/m1/README.md",
+    "docs/phase-2/m1/M1-01-core-implementation-audit.md",
+    "docs/phase-2/m1/M1-02-domain-boundary.md",
+    "docs/phase-2/m1/M1-03-domain-model.md",
+    "docs/phase-2/m1/M1-04-database-design.md",
+    "docs/phase-2/m1/M1-05-core-integration-contracts.md",
+    "docs/phase-2/m1/M1-06-authorization-design.md",
+    "docs/phase-2/m1/M1-07-domain-events.md",
+    "docs/phase-2/m1/M1-08-api-contracts.md",
+    "docs/phase-2/m1/M1-09-test-strategy.md",
+    "docs/phase-2/m1/M1-10-architecture-review.md",
+    "docs/phase-2/m1/M1-12-acceptance-report.md",
 ]
 
 EXPECTED_WORKSPACE_MEMBERS = [
@@ -628,7 +655,7 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
         "crates/domain-resources/Cargo.toml",
         "crates/domain-events/Cargo.toml",
         "crates/kernel/Cargo.toml", "apps/server/Cargo.toml",
-    ] + EXPECTED_CORE_DOCS + ADR_FILES
+    ] + EXPECTED_CORE_DOCS + ADR_FILES + EXPECTED_PHASE2_M1_DOCS
     for item in required_files:
         if not (ROOT / item).is_file():
             failures.append(f"required file missing: {item}")
@@ -660,6 +687,15 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
                 continue
             if adr not in decisions_links:
                 failures.append(f"docs/decisions/README.md missing link to {adr}")
+
+    m1_readme = ROOT / "docs/phase-2/m1/README.md"
+    if m1_readme.is_file():
+        m1_links = {rel(path) for path in link_map.get("docs/phase-2/m1/README.md", set())}
+        for doc in EXPECTED_PHASE2_M1_DOCS:
+            if doc == "docs/phase-2/m1/README.md":
+                continue
+            if doc not in m1_links:
+                failures.append(f"docs/phase-2/m1/README.md missing link to {doc}")
 
     required_adr_sections = ["Status", "Context", "Decision", "Consequences", "Evidence", "Alternatives"]
     for adr in ADR_FILES[2:]:
