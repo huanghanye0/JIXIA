@@ -236,11 +236,13 @@ Contract rules:
   exactly as `crates/kernel/src/space_service.rs:429-443` does, and never
   modifies `core.spaces` from Community SQL. Omitting the configuration row
   would silently disable the Agent high-risk `RequireApproval` policy.
-- `create_space_in_tx` is pure persistence: it writes no audit row, no outbox
-  event and no idempotency record. The caller (Core public service or the
-  Community orchestrator) records the allowed write and idempotency entry
-  once, with the shared request `correlation_id`. `register_resource_in_tx`
-  follows the same rule.
+- Each `*_in_tx` helper writes exactly one allow audit/outbox pair for its
+  Core entity: `create_space_in_tx` writes `space.created` and
+  `register_resource_in_tx` writes `resource.created`, using
+  `WriteAttribution` for the delegated-by and correlation values. Helpers
+  never write idempotency records; the public Core service or the Community
+  orchestrator owns the idempotency record. No helper writes duplicate
+  audit/outbox entries.
 - `lock_space_for_share` uses `FOR SHARE`; `lock_space_for_mutation` uses
   `FOR NO KEY UPDATE` matching `crates/kernel/src/space_service.rs:123-150`.
 - `transition_status_in_tx` delegates to the frozen Core Space state machine
