@@ -106,7 +106,7 @@ Audit statuses (contract section 3.2, the only permitted values): `Verified`,
 | Evidence Level | E1 |
 | Code Evidence | Partial unique index `organizations_tenant_personal_owner_unique`; `principals_tenant_email_unique` on `lower(email)`; per-table tenant and status indexes; `audit_logs` and `outbox_events` correlation indexes |
 | Database Evidence | `contracts/database/v1/core-schema.sql` |
-| Test Evidence | `apps/server/tests/wave2_pr2_explain.rs` asserts query plans against PostgreSQL 19 and passes in the local run |
+| Test Evidence | `crates/kernel/tests/wave2_pr2_explain.rs` asserts query plans against PostgreSQL 19 and passes in the local run |
 | Findings | Uniqueness is scoped per tenant and partial where a null column or an organization kind must be excluded. Indexes cover the tenant, status, correlation and lookup paths actually used. |
 | Risk Analysis | Low. |
 | Impact on Community Domain | Community slugs must be unique per tenant, not globally, which the M1-04 design already states. |
