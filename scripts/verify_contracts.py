@@ -172,6 +172,26 @@ EXPECTED_PHASE2_M1_DOCS = [
     "docs/phase-2/m1/M1-09-test-strategy.md",
     "docs/phase-2/m1/M1-10-architecture-review.md",
     "docs/phase-2/m1/M1-12-acceptance-report.md",
+    "docs/phase-2/m1/audits/M1-01-project-structure-and-domain-audit.md",
+    "docs/phase-2/m1/audits/M1-01-identity-and-principal-audit.md",
+    "docs/phase-2/m1/audits/M1-01-tenant-and-organization-audit.md",
+    "docs/phase-2/m1/audits/M1-01-resource-and-space-audit.md",
+    "docs/phase-2/m1/audits/M1-01-membership-audit.md",
+    "docs/phase-2/m1/audits/M1-01-authorization-audit.md",
+    "docs/phase-2/m1/audits/M1-01-event-outbox-and-audit-log-audit.md",
+    "docs/phase-2/m1/audits/M1-01-database-audit.md",
+    "docs/phase-2/m1/audits/M1-01-api-contract-and-testing-audit.md",
+    "docs/phase-2/m1/audits/M1-01-config-plugin-and-agent-audit.md",
+    "docs/phase-2/m1/gap-analysis/M1-01-integration-gap-analysis.md",
+    "docs/phase-2/m1/gap-analysis/M1-01-remediation-plan.md",
+]
+
+M1_FINAL_REPORT = "docs/phase-2/m1/M1-01-core-implementation-audit.md"
+
+EXPECTED_M1_AUDIT_DOCS = [
+    doc
+    for doc in EXPECTED_PHASE2_M1_DOCS
+    if "/audits/" in doc or "/gap-analysis/" in doc
 ]
 
 EXPECTED_WORKSPACE_MEMBERS = [
@@ -696,6 +716,13 @@ def check_foundation_index(failures: list[str], link_map: dict[str, set[Path]]) 
                 continue
             if doc not in m1_links:
                 failures.append(f"docs/phase-2/m1/README.md missing link to {doc}")
+
+    final_report = ROOT / M1_FINAL_REPORT
+    if final_report.is_file():
+        report_links = {rel(path) for path in link_map.get(M1_FINAL_REPORT, set())}
+        for doc in EXPECTED_M1_AUDIT_DOCS:
+            if doc not in report_links:
+                failures.append(f"{M1_FINAL_REPORT} missing link to {doc}")
 
     required_adr_sections = ["Status", "Context", "Decision", "Consequences", "Evidence", "Alternatives"]
     for adr in ADR_FILES[2:]:

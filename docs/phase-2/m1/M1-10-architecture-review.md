@@ -14,8 +14,16 @@ assigned reviewer records a verdict against a frozen commit SHA.
 
 Related records: [ADR-M1-001](../../decisions/0013-community-bounded-context.md)
 through [ADR-M1-012](../../decisions/0024-defer-plugin-runtime-in-community-m1.md),
-[M1-01 Core Implementation Audit](M1-01-core-implementation-audit.md) and
+the [M1-01 Final Audit Report](M1-01-core-implementation-audit.md), the
+[audit volumes](README.md#audit-volume-index), the
+[integration gap analysis](gap-analysis/M1-01-integration-gap-analysis.md), the
+[remediation plan](gap-analysis/M1-01-remediation-plan.md) and
 [M1-12 Acceptance Report](M1-12-acceptance-report.md).
+
+M1-01 acceptance decision: `PASS WITH CONDITIONS`. Phase 1 Core has zero P0
+security or tenant-isolation vulnerabilities, and the `M2-00` prerequisite
+groups are registered as integration preconditions rather than as Phase 1
+defects. The independent review status in this document is unchanged.
 
 ## Gap closure ledger
 
@@ -35,6 +43,26 @@ closed in the M1 design baseline:
 | G-08 | `core.audit_logs` has no `metadata` and projects `resource_id` only for `resource_kind = 'resource'` | Do not depend on `metadata`; use normalized audit columns and documented projection; register Community entities in `core.resources` with eight `resource_kind` values | [M1-06 Resource kinds](M1-06-authorization-design.md#resource-kinds), [M1-01 Core subsystem audit](M1-01-core-implementation-audit.md#core-subsystem-audit) | Closed |
 | G-09 | `correlation_id` is generated at write points and `Problem.trace_id` is null | Add M2-00 prerequisite to generate one correlation identifier per request and thread it through `AuthenticatedSession`, `Problem.trace_id`, audit and outbox | [M1-05 M2-00 prerequisites](M1-05-core-integration-contracts.md#m2-00-core-prerequisites-interfaces), [M1-01 M2-00 prerequisites](M1-01-core-implementation-audit.md#m2-00-core-prerequisites) | Closed with M2-00 prerequisite |
 | G-10 | Phase 1 static counts and 5 CI jobs are frozen | M1 changes only docs, ADRs and documentation guardrail scripts; all Phase 1 counts, contracts, migrations and CI jobs remain untouched | [M1-12 Acceptance Report](M1-12-acceptance-report.md#engineering-quality-items), `scripts/verify_contracts.py` Phase 1 locks | Closed |
+
+### M1-01 gap record mapping
+
+The M1-01 audit re-verified every row above against baseline `254435c1` and
+recorded each closure in a numbered gap record. The mapping is identical in the
+[integration gap analysis](gap-analysis/M1-01-integration-gap-analysis.md) and in
+section 10 of the [final audit report](M1-01-core-implementation-audit.md#10-integration-gap-summary).
+
+| Gap | Gap record | M2-00 group | M1-01 status |
+|---|---|---|---|
+| G-01 | [GAP-006](gap-analysis/M1-01-integration-gap-analysis.md#gap-006-community-capability-registration) | P4 | Pending, capability registration |
+| G-02 | [GAP-007](gap-analysis/M1-01-integration-gap-analysis.md#gap-007-community-event-identifier-and-cursor-extensions) | P2 | Pending, contract extension |
+| G-03 | [GAP-005](gap-analysis/M1-01-integration-gap-analysis.md#gap-005-role-assignment-revocation-and-active-membership-rbac) | P4 | Pending, grant and PDP join |
+| G-04 | [GAP-004](gap-analysis/M1-01-integration-gap-analysis.md#gap-004-shared-transaction-core-services-and-space-binding-proof) | P1 | Pending, helper extraction |
+| G-05 | [GAP-011](gap-analysis/M1-01-integration-gap-analysis.md#gap-011-published-core-gateways-as-port-traits) | P1 | Pending, envelope contract resolved, trait surface outstanding |
+| G-06 | [GAP-017](gap-analysis/M1-01-integration-gap-analysis.md#gap-017-documentation-and-guardrail-maintenance) | - | Resolved, guardrail-enforced |
+| G-07 | [GAP-004](gap-analysis/M1-01-integration-gap-analysis.md#gap-004-shared-transaction-core-services-and-space-binding-proof) | P1 | Pending, binding trigger |
+| G-08 | [GAP-009](gap-analysis/M1-01-integration-gap-analysis.md#gap-009-audit-projection-for-non-resource-kinds) | - | Pending, P2 deferred |
+| G-09 | [GAP-008](gap-analysis/M1-01-integration-gap-analysis.md#gap-008-request-scoped-correlation-identifier) | P3 | Pending, propagation |
+| G-10 | [GAP-017](gap-analysis/M1-01-integration-gap-analysis.md#gap-017-documentation-and-guardrail-maintenance) | - | Resolved, update discipline |
 
 ## Owner decision traceability
 
@@ -98,23 +126,30 @@ filled by the implementation worker.
 | Reviewer | Pending coordinator assignment |
 | Model / review round | Pending (cross-model review, round 2) |
 | Reviewed commit SHA | Pending frozen HEAD |
-| Scope reviewed | All 12 M1 docs, 12 ADRs, `docs/decisions/README.md`, `scripts/verify_contracts.py`, `scripts/test_verify_contracts.py` |
+| Scope reviewed | All 24 M1 docs (12 design documents, 10 M1-01 audit volumes, 2 gap-analysis documents), 12 ADRs, `docs/decisions/README.md`, `scripts/verify_contracts.py`, `scripts/test_verify_contracts.py` |
 | Contract trace check | Pending |
 | Verification evidence check | Pending |
 | Revision items | Pending |
 | Verdict | Pending independent review (target: `APPROVE_READY`) |
 
 Reviewer instructions: verify every `file:line` claim against the frozen
-baseline `cfb903b9ac94d21778f4743cccb5a87be314b052ec8292ddc9899be36eea1052`,
-confirm the 30 DoD rows in
-[M1-12](M1-12-acceptance-report.md#definition-of-done-summary), confirm zero
-CJK, zero broken links/anchors and unchanged Phase 1 locks, then record the
-verdict and any revision items above.
+baseline `254435c1bbad14e1a7941eed41cf09a0943de107f6dcf121c6daf05e1b0ac1b9`;
+statements that describe the earlier M1 design baseline
+`cfb903b9ac94d21778f4743cccb5a87be314b052ec8292ddc9899be36eea1052` are labelled as
+historical where they appear. Confirm the 30 M1-12 DoD rows in
+[M1-12](M1-12-acceptance-report.md#definition-of-done-summary), confirm the
+29 M1-01 DoD items in
+[M1-01](M1-01-core-implementation-audit.md#section-21-definition-of-done-checklist),
+confirm zero CJK, zero broken links or anchors and unchanged Phase 1 locks, then
+record the verdict and any revision items above.
 
 ## Related documents
 
 - [README](README.md)
-- [M1-01 Core Implementation Audit](M1-01-core-implementation-audit.md)
+- [M1-01 Final Audit Report](M1-01-core-implementation-audit.md)
+- [Audit volume index](README.md#audit-volume-index)
+- [Integration gap analysis](gap-analysis/M1-01-integration-gap-analysis.md)
+- [Remediation plan](gap-analysis/M1-01-remediation-plan.md)
 - [M1-05 Core Integration Contracts](M1-05-core-integration-contracts.md#m2-00-core-prerequisites-interfaces)
 - [M1-06 Authorization Design](M1-06-authorization-design.md#active-community-owner-invariant)
 - [M1-12 Acceptance Report](M1-12-acceptance-report.md#definition-of-done-summary)
