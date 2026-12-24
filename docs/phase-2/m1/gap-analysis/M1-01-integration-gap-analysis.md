@@ -46,7 +46,7 @@ collapsed into a claim of Phase 1 P0 vulnerabilities.
 
 Counts: 17 gap records, 10 mapped `G` identifiers, 4 mapped `M2-00` groups.
 Priority distribution: 3 P0 entry gates, 3 P1, 7 P2, and 4 with no priority
-because those areas were resolved with no action. Status distribution: 10
+because those areas were resolved with no action. Status distribution: 11
 `Pending` and 6 `Resolved`.
 
 ## Gap records
