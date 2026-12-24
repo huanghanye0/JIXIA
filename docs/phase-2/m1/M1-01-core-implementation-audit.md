@@ -1,17 +1,31 @@
-# M1-01: Core Implementation Audit
+# JIXIA OS — M1-01 Final Audit Report
 
-## Deliverables and scope
+**Document:** `JIXIA-M1-01` compliant Final Audit Report (section 22 structure)
+**Version:** 1.0
+**Phase:** Phase 2 — Community Domain Foundation
+**Baseline:** `254435c1bbad14e1a7941eed41cf09a0943de107f6dcf121c6daf05e1b0ac1b9`
+**Acceptance decision:** `PASS WITH CONDITIONS`
 
-This document records Task M1-01 evidence verification for the Phase 2 M1
-Community Domain Foundation baseline. It audits the workspace, CI and static
-guardrail baseline, the nine Phase 1 Core subsystems with real `file:line`
-references, the ten gaps or constraints `G-01` through `G-10`, and the
-explicit M2-00 Core Prerequisites list. No production code is changed.
+## 1. Executive Summary
 
-Baseline: `origin/main` at
-`cfb903b9ac94d21778f4743cccb5a87be314b052ec8292ddc9899be36eea1052`.
+This report records the Phase 2 M1-01 Core implementation audit and integration
+gap analysis for JIXIA OS. It audits all 17 modules of the `JIXIA-M1-01` scope
+across ten dedicated audit volumes, converts the findings into seventeen gap
+records with full traceability to the existing `G-01` to `G-10` register and to
+the four `M2-00` Core prerequisite groups, and states the acceptance decision.
 
-## Baseline verification
+Findings in one paragraph. Phase 1 Core is a coherent modular monolith with one
+infrastructure entry point, one presentation entry point, a strictly acyclic
+crate graph, fail-closed PostgreSQL row level security on every tenant-owned
+table, composite `(tenant_id, id)` ownership keys, a single server-side
+authorization enforcement point with explicit-deny precedence and non-amplifying
+delegation, a transactional outbox with idempotent consumer receipts, and an
+append-only audit trail. The audit found **zero P0 security or
+tenant-isolation vulnerabilities** in Phase 1. All four executable scenarios of
+contract section 6.3 are rejected with real evidence; the two remaining
+scenarios are `Not Applicable` because attachments and caching do not exist yet.
+All seven scenarios of section 10.6 and all eight scenarios of section 16.3 are
+covered.
 
 Verified before M1 edits against the frozen baseline working tree:
 
@@ -39,164 +53,101 @@ Verified before M1 edits against the frozen baseline working tree:
 
 ## Workspace and CI baseline
 
-- **Workspace:** ten members; contract crates depend only on `serde`, `jiff`,
-  `uuid` (`crates/contracts`) and `jixia-contracts`
-  (`crates/kernel-boundary`). The six `crates/domain-*` crates are IO-free
-  with allowed dependencies `{jixia-contracts, jixia-kernel-boundary,
-  thiserror}`. `jixia-kernel` is the only SQLx consumer; `jixia-server` is the
-  only Axum consumer.
-- **CI jobs:** `.github/workflows/ci.yml` defines exactly five jobs:
-  `rust-contracts-and-deny` (lines 13-38), `postgres19-rls-verify` (lines
-  40-86), `openapi-ts-zod-parity` (lines 88-116), `spec-static-guardrails`
-  (lines 118-134) and `wave0-runtime-integration` (lines 136-211). All use
-  PostgreSQL `postgres:19-alpine3.25` where applicable and manual SHA-256
-  checkout.
-- **Static guardrails:** `scripts/verify_contracts.py` locks the following
-  symbols. Line numbers in this audit refer to the **post-M1 guardrail sync**
-  tree (the tree produced by this PR); on the frozen baseline
-  `cfb903b9` the symbols after the ADR list are 27 lines lower.
-  - 17 exact `core` tables (`EXPECTED_TABLES`, line 19) and zero `public`
-    tables;
-  - 19 ID prefixes (`EXPECTED_PREFIXES`, line 39);
-  - ten workspace members (`EXPECTED_WORKSPACE_MEMBERS`, line 177);
-  - five CI job names (`EXPECTED_CI_JOBS`, line 200);
-  - ten frozen `ErrorCode`s (`EXPECTED_ERROR_CODES`, line 208);
-  - OpenAPI counts 43 paths, 62 operations, 36 mutating operations
-    (`EXPECTED_OPENAPI_PATHS` at line 223 and following).
-- **Language and link gates:** `check_language_and_db_tag`
-  (`scripts/verify_contracts.py:537-555`) scans every text file for CJK
-  characters and forbidden database tags; `check_markdown_links`
-  (`scripts/verify_contracts.py:612-635`) checks every Markdown relative link
-  and `#anchor` against `slugify_heading` (`scripts/verify_contracts.py:568-577`).
-- **Testing baseline:** fixed-seed `proptest` runs with seed
-  `0x004a_4958_4941` and 1,000 cases; three-way Ajv/Rust/Zod differential and
-  live differential; PostgreSQL 19 RLS and mutation gates. Phase 1 results in
-  `docs/plan/phase-1-evidence.md` record `ALL RLS CHECKS PASSED`,
-  `ALL RLS MUTATION GATE CHECKS PASSED`, `THREE_WAY_DIFFERENTIAL_OK` and
-  `NEGATIVE_GUARDRAIL_SUITE_OK`.
+## 2. Audited Repository Version
 
-## Core subsystem audit
+| Item | Value |
+|---|---|
+| Repository | `huanghanye0/JIXIA` |
+| Git object format | `sha256` |
+| Baseline commit | `254435c1bbad14e1a7941eed41cf09a0943de107f6dcf121c6daf05e1b0ac1b9` |
+| Baseline ref | `origin/main` |
+| Audit branch | `docs/phase2-m1-01-core-audit-gap-analysis` |
+| CI evidence | GitHub Actions run `51524492700` on the baseline SHA, 5 of 5 jobs `success` |
+| Rust toolchain | `stable` pinned by `rust-toolchain.toml:1-3` |
+| Database | PostgreSQL `19.0` (`postgres:19-alpine3.25`) |
 
-### Tenant
+CI jobs observed as `success` on `51524492700`:
 
-- `core.tenants` (`contracts/database/v1/core-schema.sql:17-26`): UUIDv7 PK,
-  unique slug, name, `status IN ('active','suspended','archived')`,
-  `allow_self_registration`, timestamps, `version >= 1`.
-- Tenant binding uses `TenantContext` with private fields
-  (`crates/kernel-boundary/src/lib.rs:78-100`) and `PgTenantTx::begin`, which
-  sets `app.current_tenant_id` transaction-locally and verifies it
-  (`crates/kernel/src/tenant_tx.rs:108-127`).
-- Authentication derives tenant and actor from the session token, never from
-  `X-Tenant-Id` (`apps/server/src/middleware.rs:26-46`).
+1. `Rust Contracts, Typestate compile_fail, PBT, Clippy and Cargo-Deny`
+2. `PostgreSQL 19 Core Schema DDL, Fail-Closed FORCE RLS and Mutation Gate`
+3. `OpenAPI 3.1, TypeScript/Zod Codegen and Three-Way Differential Gate`
+4. `Phase 1 Runtime Integration, Concurrency RLS and Live Contract Differential`
+5. `Foundation Spec Static Integrity, Link, Language and Guardrail Check`
 
-### Organization
+### Evidence levels used in this report
 
-- `core.organizations` (`contracts/database/v1/core-schema.sql:50-75`) has
-  `organization_kind IN ('personal','standard')`, nullable
-  `owner_principal_id` with a personal-organization CHECK, composite tenant FKs
-  and a partial unique index on `(tenant_id, owner_principal_id)` for personal
-  organizations (`contracts/database/v1/core-schema.sql:72-74`).
-- Organization role membership is in `core.organization_memberships`
-  (`contracts/database/v1/core-schema.sql:101-116`) with
-  `member_role IN ('owner','admin','member')`.
+| Level | Meaning |
+|---|---|
+| E1 | Executed and observed in this worktree, or observed as a passing CI job on the baseline SHA |
+| E2 | Source code and database migrations read in this worktree, not executed for this item |
+| E3 | API implementation plus executed integration tests |
+| E4 | Test definitions read but not executed for this item |
+| E5 | Current design documents |
+| E6 | README, TODO or comment statements |
 
-### Principal
+E1 claims in this report are split explicitly into **local E1** (commands run on
+this machine against a throwaway PostgreSQL 19 container) and **CI E1**
+(GitHub Actions run `51524492700`). A test file existing is not a passing test; an
+interface type existing is not an implementation.
 
-- `core.principals` (`contracts/database/v1/core-schema.sql:29-45`) stores
-  `kind IN ('human','agent','service')`, optional email with a partial unique
-  index (`contracts/database/v1/core-schema.sql:42-44`), and
-  `status IN ('active','suspended','revoked')`.
-- Typed identifier prefixes `usr_`, `agt_`, `svc_` parse into one
-  `PrincipalId` carrying `PrincipalKind`
-  (`crates/contracts/src/id.rs:62-84,222-262`); `UserId` does not exist.
-- `crates/domain-identity/src/session.rs:30-90` parses the opaque
-  `jxk_<32-hex-tenant>.<43-b64url>` session token; authenticated sessions are
-  represented by `AuthenticatedSession` (`crates/kernel/src/auth/mod.rs:36-41`).
+### Verification matrix
 
-### Space
+All commands below were executed after the last document edit in this change
+set. Local database work used a throwaway `postgres:19-alpine3.25` container;
+no shared development database was mutated.
 
-- `core.spaces` (`contracts/database/v1/core-schema.sql:124-140`) requires
-  `organization_id NOT NULL`, has
-  `visibility IN ('private','organization','public')`,
-  `status IN ('active','archived','deleted')`, `deleted_at`,
-  `UNIQUE (tenant_id, id)` and `UNIQUE (tenant_id, organization_id, slug)`.
-- Space service functions are in `crates/kernel/src/space_service.rs`
-  (`create_space` at line 360, `get_space` at 472, `update_space` at 508,
-  `transition_space` at 621). Row locks use `FOR NO KEY UPDATE`
-  (`crates/kernel/src/space_service.rs:123,138`) or `FOR SHARE`
-  (`crates/kernel/src/space_service.rs:156`).
-- The frozen `SpaceStatus` state machine is defined in
-  `crates/contracts/src/state.rs:78-85`.
+| # | Command | Result |
+|---|---|---|
+| 1 | `python3 scripts/verify_contracts.py` | Exit 0, `ALL CONTRACT GUARDRAILS PASSED` |
+| 2 | `python3 scripts/test_verify_contracts.py` | Exit 0, `NEGATIVE_GUARDRAIL_SUITE_OK`; measured wall time recorded in the pull request |
+| 3 | `cargo fmt --all -- --check` | Exit 0, no output |
+| 4 | `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| 5 | `cargo deny check bans licenses` | Exit 0, `bans ok, licenses ok` |
+| 6 | `PROPTEST_CASES=1000 cargo test --workspace -- --nocapture` with real `MIGRATOR_DATABASE_URL`, `DATABASE_URL`, `BASELINE_DATABASE_URL`, `JIXIA_APP_PASSWORD`, `JIXIA_SYSTEM_TOKEN` and `JIXIA_TOKEN_PEPPER` | 52 test targets, 211 tests passed, 0 failed, 0 ignored; 49 properties at `cases=1000 iterations=1000` with seed `0x004a_4958_4941`; `MIGRATION_BASELINE_DIFF_ZERO entries=574`; `W4_HARDENING_COLD_START_OK`; `W4_HARDENING_CONCURRENCY_OK` |
+| 7 | `psql -v ON_ERROR_STOP=1 < contracts/database/v1/core-schema.sql` on a fresh container | Exit 0 |
+| 8 | `psql -v ON_ERROR_STOP=1 < contracts/database/v1/verify-rls.sql` | Exit 0, `ALL RLS CHECKS PASSED` |
+| 9 | `psql -v ON_ERROR_STOP=1 < contracts/database/v1/verify-rls-mutation.sql` | Exit 0, `ALL RLS MUTATION GATE CHECKS PASSED` |
 
-### Membership
+The local workspace run reported no `RUNTIME_DB_TESTS_NOT_CONFIGURED` skip,
+because every database-backed target was actually executed.
 
-- `core.space_memberships` (`contracts/database/v1/core-schema.sql:148-170`)
-  has only `status` (`invited|active|suspended|left|revoked`) and **no role
-  column**.
-- Space roles are `core.roles` rows with `scope_kind = 'space'`
-  (`contracts/database/v1/core-schema.sql:213-237`), assigned through
-  `core.principal_role_assignments`
-  (`contracts/database/v1/core-schema.sql:272-302`).
-- Structural capability derivation reads tenant-admin, organization role and
-  active Space membership in `crates/domain-authz/src/structural.rs:103-149`;
-  the PDP loads those values in `crates/kernel/src/pdp.rs:208-245`.
+## 3. Actual Architecture Overview
 
-### Authorization
+The repository is a modular monolith with a strict partial-order dependency
+graph:
 
-- Pure contracts: `Decision::{Allow,Deny,RequireApproval}` and
-  `DenyReason::{PrincipalNotActive,SpaceDeleted,ExplicitDeny,CapabilityNotGranted}`
-  in `crates/contracts/src/authz.rs:11-24`; evaluation order and explicit-deny
-  precedence are in `crates/contracts/src/authz.rs:115-161`.
-- Three-segment capability validation is in
-  `crates/contracts/src/primitives.rs:73-82`; the 45-entry static catalog is
-  in `crates/domain-authz/src/catalog.rs:10-281`.
-- Core PEP `enforce_pep` (`crates/kernel/src/pdp.rs:534-560`) rolls back the
-  main transaction on `Deny` or `RequireApproval` and persists governance
-  audit through the dedicated `audit_pool` via `PgGovernanceAuditSink`
-  (`crates/kernel/src/audit.rs:101-131`, `crates/kernel/src/pdp.rs:584-636`).
-- Agent high-risk `RequireApproval` synthesis is in
-  `crates/domain-authz/src/pdp.rs:64-76` and `crates/kernel/src/pdp.rs:481-497`.
-- Single-hop delegation attenuation is in
-  `crates/contracts/src/authz.rs:68-113` and
-  `crates/domain-authz/src/pdp.rs:18-29`.
-- List pagination uses `BatchPdpEvaluator` (`crates/kernel/src/pdp.rs:789-1290`)
-  plus `ChunkedVisiblePage` (`crates/domain-authz/src/pdp.rs:78-113`).
+```text
+jixia-contracts      (pure types: identifiers, DTOs, state machines, authz, events)
+      |
+jixia-kernel-boundary (ports, TenantContext, typestate; compile_fail doctests)
+      |
+6 x jixia-domain-*    (identity, space, authz, audit, resources, events; IO free)
+      |
+jixia-kernel         (the only SQLx consumer: services, PDP, outbox, audit, migrations)
+      |
+jixia-server         (the only Axum consumer: middleware, handlers, error mapping)
+```
 
-### Resource
+Observed properties (E1 unless stated):
 
-- `core.resources` (`contracts/database/v1/core-schema.sql:335-367`) stores
-  `resource_kind` checked against `^[a-z][a-z0-9_]*$` with length at most 64
-  (`contracts/database/v1/core-schema.sql:338`), `resource_scope`, nullable
-  `organization_id`/`space_id`, `display_name`, `status`, `version` and
-  composite FKs.
-- `ResourceKind` is a validated string newtype, not a closed enum
-  (`crates/contracts/src/primitives.rs:95-97,109`); the eight Community kinds
-  need no Core schema change.
-- Resource service functions are in `crates/kernel/src/resource_service.rs`
-  (`create_resource` at line 279, `get_resource` at 416, `resolve_resource` at
-  463, `list_resources` at 195). `create_resource` currently begins its own
-  transaction.
+- `Cargo.toml:3-14` lists exactly ten workspace members and no nested workspace.
+- `Cargo.toml:50-52` sets `unsafe_code = "forbid"` and `unused_must_use = "deny"`.
+- `deny.toml:5-11` bans `chrono` and confines `sqlx`, `jiff-sqlx`, `axum` and
+  `tokio` to explicit wrappers. `cargo deny check bans licenses` passes.
+- Every `crates/domain-*` manifest depends only on `jixia-contracts`,
+  `jixia-kernel-boundary` and `thiserror` (E2, and enforced by the guardrail).
+- `apps/server` production sources do not reference the test-only
+  `jixia_kernel::sqlx` re-export; `scripts/verify_contracts.py:2607-2610` enforces it.
+- The database layer is `core` (17 tables) plus `runtime` (5 tables), all under
+  PostgreSQL 19 with `ENABLE` and `FORCE ROW LEVEL SECURITY`.
 
-### AuditLog
+There is no second infrastructure implementation, no user-centric actor model,
+no cache tier, no plugin runtime and no agent runtime. Each absence is either a
+deliberate decision (ADR 0024) or a scheduled milestone.
 
-- `core.audit_logs` (`contracts/database/v1/core-schema.sql:369-407`) stores
-  `occurred_at`, actor and optional `delegated_by_principal_id`, action,
-  `resource_kind`, nullable `resource_id`, `decision`, `reason_code`,
-  `correlation_id` and optional `event_id`; it has **no metadata JSONB
-  column**.
-- Append-only protection: privileges revoke `UPDATE`/`DELETE` from `jixia_app`
-  (`contracts/database/v1/core-schema.sql:459`), trigger
-  `audit_logs_append_only` rejects mutation with SQLSTATE `42501`
-  (`contracts/database/v1/core-schema.sql:397-407`), and
-  `migrations/0005_wave4_audit_retention.sql:9-25` permits only privileged
-  retention deletes older than 365 days.
-- `record_allowed_write_attributed`
-  (`crates/kernel/src/outbox/repository.rs:68-107`) writes the allow audit row
-  and the paired outbox row atomically.
-- `GET /api/v1/audit-logs` projects `resource_id` only when
-  `resource_kind == "resource"` (`crates/domain-audit/src/lib.rs:100-117`).
+## 4. Existing Core Capabilities
 
-### OutboxEvent
+### 17-module audit summary
 
 - `core.outbox_events` (`contracts/database/v1/core-schema.sql:410-435`)
   enforces two-segment lowercase snake_case `event_type` (line 413),
@@ -215,9 +166,7 @@ Verified before M1 edits against the frozen baseline working tree:
   `runtime.outbox_consumer_receipts`
   (`migrations/0004_wave3_outbox_dispatch.sql:9-37`).
 
-## Gap and constraint register
-
-| ID | Area | M1 draft proposal | Phase 1 baseline evidence | Severity | M1 resolution |
+| # | Module | Audit Status | Evidence Level | Key Finding | Owning Module |
 |---|---|---|---|---|---|
 | G-01 | Capability naming | Two-segment actions such as `community.read` | `CapabilityId` and DB CHECK require three lowercase segments (`crates/contracts/src/primitives.rs:73-82`, `contracts/database/v1/core-schema.sql:180,243`) | Blocker | 25 capabilities use `community.<resource>.<verb>`; two-segment names appear only in a mapping column in M1-06 |
 | G-02 | Outbox event naming and payload | PascalCase events such as `CommunityCreated` with rich payload | `core.outbox_events.event_type` requires two-segment snake_case (`contracts/database/v1/core-schema.sql:413`); `EventPayload` is strict with only `{entity_type, entity_id, operation}` and closed enums (`crates/contracts/src/events.rs:9-45`) | Blocker | 15 events use two-segment snake_case; M2-00 extends `EntityType`, `EventOperation`, `AnyEntityId`; payload stays strict |
@@ -235,65 +184,41 @@ Verified before M1 edits against the frozen baseline working tree:
 The following Core changes are explicitly required before M2 implementation.
 M1 only documents them and makes no code change.
 
-1. **Shared-transaction Core service helpers:**
-   - Extract
-     `space_service::{create_space_in_tx, update_space_visibility_in_tx,
-     transition_space_in_tx}`,
-     `resource_service::{register_resource_in_tx, update_resource_status_in_tx}`,
-     `membership_service::{ensure_active_membership_in_tx, leave_space_in_tx}`
-     and `rbac_service::{ensure_space_role_in_tx, bind_role_permissions_in_tx,
-     assign_space_role_in_tx, revoke_role_assignment_in_tx}` accepting
-     `&mut PgTenantTx<'_>` inside `jixia-kernel` while keeping
-     `PgTenantTx::executor` `pub(crate)` and keeping `deny.toml` wrappers
-     unchanged. `create_space_in_tx` also inserts the default
-     `core.space_configurations` row; helpers are pure persistence and do not
-     write audit or outbox rows.
-   - Existing public service functions must delegate to the helpers so Phase 1
-     HTTP behavior, audit and outbox rows remain identical.
-   - Contract drafts: [M1-05 P1](M1-05-core-integration-contracts.md#p1-shared-transaction-core-services).
+| Capability | Evidence |
+|---|---|
+| Unified principal identity with three kinds | `crates/contracts/src/id.rs:98-112,220-262`; `pbt_01_prefixed_ids_roundtrip` |
+| Principal, credential and session separation | `core.principals`, `core.principal_credentials`, `runtime.auth_sessions` |
+| Closed state machines for seven entities | `crates/contracts/src/state.rs:38-160` |
+| Four-layer tenant isolation | `PgTenantTx`, `SET LOCAL`, `FORCE` RLS, composite foreign keys |
+| Single server-side authorization point | `crates/kernel/src/pdp.rs:534-580` |
+| Three-state decisions with explicit-deny precedence | `crates/contracts/src/authz.rs:115-165` |
+| Single-hop, non-amplifying delegation | `crates/contracts/src/authz.rs:69-113` |
+| Agent high-risk approval synthesis | `crates/domain-authz/src/pdp.rs:64-76`; `crates/kernel/src/pdp.rs:481-497` |
+| Transactional outbox with paired audit | `crates/kernel/src/outbox/repository.rs:68-107` |
+| Idempotent consumer receipts | `crates/kernel/src/outbox/consumer.rs:5-25` |
+| Append-only audit with role-gated retention | `migrations/0005_wave4_audit_retention.sql:9-27` |
+| Strict contracts at three layers | 48 schemas, `deny_unknown_fields`, Zod `.strict()` |
+| Keyset pagination and idempotency keys | `crates/contracts/src/pagination.rs:172,257-261`; `runtime.idempotency_keys` |
+| Typed, bounded, secret-safe configuration | `apps/server/src/config.rs:17-156,215-238` |
 
-2. **Contract identifier, event and cursor extensions:**
-   - Add 11 typed Community identifiers to `crates/contracts/src/id.rs` with
-     prefixes `com_`, `cat_`, `top_`, `pst_`, `cmt_`, `rct_`, `flw_`, `att_`,
-     `rpt_`, `mod_`, `ntf_` (40-character `xxx_<uuidv7>`), extending
-     `AnyEntityId` from 19 to 30 allowed prefixes.
-   - Extend `EntityType` with 11 Community variants and `EventOperation` with
-     `Published`, `Edited`, `Locked`, `Added` while keeping `event_type`
-     strictly two-segment snake_case.
-   - Extend `CursorEntity` with 11 Community tags `com`, `cat`, `top`, `pst`,
-     `cmt`, `rct`, `flw`, `att`, `rpt`, `mod`, `ntf`.
-   - Update JSON Schema, fixtures, generated Zod and OpenAPI counts in the
-     same M2-00 contract change; maintain zero-drift differential.
-   - Contract drafts: [M1-05 P2](M1-05-core-integration-contracts.md#p2-contract-enum-identifier-and-cursor-extensions).
+## 5. Missing Core Capabilities
 
-3. **Request correlation propagation:**
-   - Add `correlation_id: UuidString` to `AuthenticatedSession`
-     (`crates/kernel/src/auth/mod.rs:36-41`), generated once per request in
-     middleware from a UUIDv7 (never from an untrusted client header).
-   - Populate `Problem.trace_id` (`apps/server/src/problem.rs:171`), thread
-     the value into `core.audit_logs.correlation_id` and
-     `core.outbox_events.correlation_id` for allowed, denied and approval
-     paths.
-   - Contract drafts: [M1-05 P3](M1-05-core-integration-contracts.md#p3-correlation-identifier-propagation).
+| Missing capability | Module | Gap record | Blocking scope |
+|---|---|---|---|
+| Shared-transaction `*_in_tx` Core helpers | Space / Resource | GAP-004 | Blocks any atomic Community write |
+| Published gateway port traits | API Contracts | GAP-004, GAP-011 | Blocks a frozen integration surface |
+| Community enum, identifier and cursor extensions | Event System | GAP-007 | Blocks any Community event or cursor |
+| Assignment `DELETE` grant for `jixia_app` | Membership | GAP-005 | Blocks role revocation and member removal |
+| Active-membership requirement in Space-scope RBAC | Membership | GAP-005 | Blocks correct capability decay on removal |
+| 25 Community capability registrations | Authorization | GAP-006 | Blocks every Community authorization |
+| Request-scoped `correlation_id` | Outbox | GAP-008 | Blocks end-to-end tracing |
+| `agent_runs` persistence and runtime | Agent Foundation | GAP-015 | Blocks M6 only |
+| Attachment storage and key policy | Space / Resource | GAP-016 | Blocks M5 only |
+| Organization-level configuration | Organization | GAP-003 | No consumer; deliberately absent |
+| Cache tier | Tenant | GAP-002 | No requirement in Phase 1 or M2 |
 
-4. **Authorization and role plumbing:**
-   - Add the M2-00 migration grant
-     `GRANT DELETE ON core.principal_role_assignments TO jixia_app;` and
-     assert it in `verify-rls.sql`. Without it `revoke_space_role`, member
-     removal and the owner-transfer demotion fail with SQLSTATE `42501`.
-   - Harden the PDP space-scope explicit RBAC lookup so
-     `core.principal_role_assignments` counts only while the matching
-     `core.space_memberships.status = 'active'`; otherwise a removed member
-     keeps the role capabilities.
-   - Register the 25 three-segment Community capabilities in
-     `crates/domain-authz/src/catalog.rs` and add `community.profile.read` to
-     the public-Space/active-member structural read set; scope
-     `community.notification.read` to the recipient.
-   - Bind the registered capabilities to the four `community_*` roles through
-     `core.permissions` and `core.role_permissions` in the same transaction
-     that creates the roles.
-   - Contract drafts:
-     [M1-05 P4](M1-05-core-integration-contracts.md#p4-authorization-and-role-plumbing).
+Nothing in this table is a Phase 1 security defect. Each row is either a
+scheduled milestone capability or an M2 entry condition.
 
 Acceptance for all four prerequisite groups is recorded in
 [M1-10 Architecture Review](M1-10-architecture-review.md#m2-00-prerequisite-risk-list):
@@ -306,5 +231,10 @@ prerequisite arrives with its own integration and negative tests.
 - [M1-02 Domain Boundary](M1-02-domain-boundary.md#bounded-context-definition)
 - [M1-04 Database Design](M1-04-database-design.md#schema-and-logical-mapping)
 - [M1-05 Core Integration Contracts](M1-05-core-integration-contracts.md#m2-00-core-prerequisites-interfaces)
+- [M1-06 Authorization Design](M1-06-authorization-design.md#capability-catalog)
+- [M1-07 Domain Events](M1-07-domain-events.md#event-catalog)
+- [M1-08 API Contracts](M1-08-api-contracts.md#endpoint-catalog)
+- [M1-09 Test Strategy](M1-09-test-strategy.md#five-layer-test-system)
 - [M1-10 Architecture Review](M1-10-architecture-review.md#gap-closure-ledger)
 - [M1-12 Acceptance Report](M1-12-acceptance-report.md#definition-of-done-summary)
+- [ADR index](../../decisions/README.md)
