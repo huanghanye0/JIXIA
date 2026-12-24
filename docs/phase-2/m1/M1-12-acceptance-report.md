@@ -32,8 +32,8 @@ Remediation sequencing for the M1-01 findings is in the
 
 | ID | Definition of Done | Evidence |
 |---|---|---|
-| D-01 | Community bounded context is defined with explicit Core versus Community responsibilities, and it is separate from Core schemas, actors, membership and authorization | [M1-02 Bounded context definition](M1-02-domain-boundary.md#bounded-context-definition) |
-| D-02 | Six internal submodules (`community`, `forum`, `interaction`, `attachment`, `moderation`, `notification`) have owned aggregates, responsibilities and an allow/forbid communication matrix where events never replace authorization | [M1-02 Inter-module communication matrix](M1-02-domain-boundary.md#inter-module-communication-matrix) |
+| D-01 | Community bounded context is defined with explicit Core versus Community responsibilities, and it is separate from Core schemas, actors, membership and authorization | [M1-02 Bounded context definition](M1-02-domain-boundary.md#bounded-context-definition), [M1-02 Core Boundary](domains/M1-02-core-boundary.md#core-positioning), [M1-02 Community Boundary](domains/M1-02-community-boundary.md#community-positioning) |
+| D-02 | Six internal submodules (`community`, `forum`, `interaction`, `attachment`, `moderation`, `notification`) have owned aggregates, responsibilities and an allow/forbid communication matrix where events never replace authorization | [M1-02 Inter-module communication matrix](M1-02-domain-boundary.md#inter-module-communication-matrix), [M1-02 Community Boundary](domains/M1-02-community-boundary.md#internal-community-bounded-contexts), [M1-02 Module Dependency Rules](domains/M1-02-module-dependency-rules.md#inter-module-communication-matrix) |
 | D-03 | Unified `TenantContext`/`RequestContext` and `PrincipalId` are used with no `UserId`, and 11 planned typed Community identifiers of 40-character `xxx_<uuidv7>` form are distinct from the existing 19 prefixes | [M1-03 Context and type conventions](M1-03-domain-model.md#context-and-type-conventions), [M1-03 Community typed identifiers](M1-03-domain-model.md#community-typed-identifiers) |
 | D-04 | 12 entities and value objects have authoritative Rust structures, aggregate boundaries and business invariants, including `CommunitySettings` `schema_version = 1` hard caps, one-level comments, v1 `Like` reactions and append-only `ModerationAction` | [M1-03 Aggregates and invariants](M1-03-domain-model.md#aggregates-and-invariants) |
 | D-05 | Six state machines are defined with Mermaid `stateDiagram-v2` and legal/illegal transition tables, and illegal transitions map to `409 INVALID_STATE_TRANSITION` | [M1-03 State machines](M1-03-domain-model.md#state-machines) |
@@ -123,9 +123,11 @@ Content checks recorded with the same run:
 | [M1-01 audit volumes](README.md#audit-volume-index) | 10 volumes covering all 17 audit modules |
 | [M1-01 gap analysis](gap-analysis/M1-01-integration-gap-analysis.md) | 17 gap records, `G-01` to `G-10` and `M2-00` P1 to P4 traceability |
 | [M1-01 remediation plan](gap-analysis/M1-01-remediation-plan.md) | Three ordered stages and the `M2-00` entry gate |
+| [M1-02 domain-boundary focused suite](M1-02-domain-boundary.md#deliverable-navigation) | 7 focused documents under `domains/`; the Phase 2 M1 document suite now holds 31 documents (12 original design documents, 7 M1-02 focused documents, 10 M1-01 audit volumes and 2 gap-analysis documents) |
 
-The M1 design items above are unaffected: this cross reference adds no new DoD
-item and removes none.
+The M1 design items above are unaffected: the M1-02 focused domain suite
+expands the M1 document set from 24 to 31 documents and adds no Definition of
+Done item or removes none.
 
 ## Residual risks
 

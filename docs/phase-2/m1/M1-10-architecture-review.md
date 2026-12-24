@@ -126,7 +126,7 @@ filled by the implementation worker.
 | Reviewer | Pending coordinator assignment |
 | Model / review round | Pending (cross-model review, round 2) |
 | Reviewed commit SHA | Pending frozen HEAD |
-| Scope reviewed | All 24 M1 docs (12 design documents, 10 M1-01 audit volumes, 2 gap-analysis documents), 12 ADRs, `docs/decisions/README.md`, `scripts/verify_contracts.py`, `scripts/test_verify_contracts.py` |
+| Scope reviewed | All 31 M1 docs (12 design documents, 7 M1-02 domain-boundary focused documents under `domains/`, 10 M1-01 audit volumes, 2 gap-analysis documents), 12 ADRs, `docs/decisions/README.md`, `scripts/verify_contracts.py`, `scripts/test_verify_contracts.py` |
 | Contract trace check | Pending |
 | Verification evidence check | Pending |
 | Revision items | Pending |
@@ -153,3 +153,4 @@ record the verdict and any revision items above.
 - [M1-05 Core Integration Contracts](M1-05-core-integration-contracts.md#m2-00-core-prerequisites-interfaces)
 - [M1-06 Authorization Design](M1-06-authorization-design.md#active-community-owner-invariant)
 - [M1-12 Acceptance Report](M1-12-acceptance-report.md#definition-of-done-summary)
+- [M1-02 Domain Boundary](M1-02-domain-boundary.md#deliverable-navigation) and the focused domain suite: [Domain Overview](domains/M1-02-domain-overview.md), [Core Boundary](domains/M1-02-core-boundary.md), [Community Boundary](domains/M1-02-community-boundary.md), [Domain Ownership](domains/M1-02-domain-ownership.md), [Context Map](domains/M1-02-context-map.md), [Module Dependency Rules](domains/M1-02-module-dependency-rules.md), [Architecture Decisions](domains/M1-02-architecture-decisions.md)

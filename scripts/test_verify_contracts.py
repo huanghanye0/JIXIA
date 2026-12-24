@@ -1008,6 +1008,20 @@ def check_domain_events_boundaries(failures: list[str]) -> None:
                 print(f"NEGATIVE_DOMAIN_EVENTS_REJECTED case={name} rc={result.returncode}")
 
 
+M1_02_DOMAIN_LINK_PATHS = [
+    Path("docs/phase-2/m1/domains/M1-02-domain-overview.md"),
+    Path("docs/phase-2/m1/domains/M1-02-core-boundary.md"),
+    Path("docs/phase-2/m1/domains/M1-02-community-boundary.md"),
+    Path("docs/phase-2/m1/domains/M1-02-domain-ownership.md"),
+    Path("docs/phase-2/m1/domains/M1-02-context-map.md"),
+    Path("docs/phase-2/m1/domains/M1-02-module-dependency-rules.md"),
+    Path("docs/phase-2/m1/domains/M1-02-architecture-decisions.md"),
+]
+M1_02_INDEX_DOC = Path("docs/phase-2/m1/M1-02-domain-boundary.md")
+M1_02_ARCHITECTURE_DECISIONS_DOC = Path(
+    "docs/phase-2/m1/domains/M1-02-architecture-decisions.md"
+)
+
 M1_DOC_PATHS = [
     Path("docs/phase-2/m1/README.md"),
     Path("docs/phase-2/m1/M1-01-core-implementation-audit.md"),
@@ -1033,6 +1047,13 @@ M1_DOC_PATHS = [
     Path("docs/phase-2/m1/audits/M1-01-config-plugin-and-agent-audit.md"),
     Path("docs/phase-2/m1/gap-analysis/M1-01-integration-gap-analysis.md"),
     Path("docs/phase-2/m1/gap-analysis/M1-01-remediation-plan.md"),
+    Path("docs/phase-2/m1/domains/M1-02-domain-overview.md"),
+    Path("docs/phase-2/m1/domains/M1-02-core-boundary.md"),
+    Path("docs/phase-2/m1/domains/M1-02-community-boundary.md"),
+    Path("docs/phase-2/m1/domains/M1-02-domain-ownership.md"),
+    Path("docs/phase-2/m1/domains/M1-02-context-map.md"),
+    Path("docs/phase-2/m1/domains/M1-02-module-dependency-rules.md"),
+    Path("docs/phase-2/m1/domains/M1-02-architecture-decisions.md"),
 ]
 
 M1_FINAL_REPORT = Path("docs/phase-2/m1/M1-01-core-implementation-audit.md")
@@ -1071,8 +1092,28 @@ def remove_links_to_document(document_name: str) -> Callable[[str], str]:
     return mutate
 
 
+def remove_d07_consequences(text: str) -> str:
+    marker = "### D-07"
+    start = text.find(marker)
+    if start == -1:
+        raise AssertionError("missing D-07 decision heading")
+    next_heading = text.find("\n### ", start + 1)
+    end = len(text) if next_heading == -1 else next_heading
+    section = text[start:end]
+    mutated = re.sub(
+        r"^- \*\*Consequences:\*\*.*\n?",
+        "",
+        section,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if mutated == section:
+        raise AssertionError("missing Consequences field in D-07")
+    return text[:start] + mutated + text[end:]
+
+
 def check_m1_negative_cases(failures: list[str]) -> None:
-    cases: list[tuple[str, Path, Callable[[str], str] | None, str]] = []
+    cases: list[tuple[str, Path, Callable[[str], str] | None, str | tuple[str, ...]]] = []
     for path in M1_ADR_PATHS:
         cases.append(
             (
@@ -1112,6 +1153,16 @@ def check_m1_negative_cases(failures: list[str]) -> None:
                 M1_FINAL_REPORT,
                 remove_links_to_document(relative_target),
                 f"{M1_FINAL_REPORT.as_posix()} missing link to {path.as_posix()}",
+            )
+        )
+    for path in M1_02_DOMAIN_LINK_PATHS:
+        relative_target = path.relative_to(Path("docs/phase-2/m1")).as_posix()
+        cases.append(
+            (
+                f"m1_02_index_unlinked_{path.stem}",
+                M1_02_INDEX_DOC,
+                remove_links_to_document(relative_target),
+                f"{M1_02_INDEX_DOC.as_posix()} missing link to {path.as_posix()}",
             )
         )
     cases.append(
@@ -1154,6 +1205,26 @@ def check_m1_negative_cases(failures: list[str]) -> None:
             "docs/decisions/0013-community-bounded-context.md missing section: Evidence",
         )
     )
+    cases.append(
+        (
+            "m1_02_architecture_decisions_missing_d07_consequences",
+            M1_02_ARCHITECTURE_DECISIONS_DOC,
+            remove_d07_consequences,
+            f"{M1_02_ARCHITECTURE_DECISIONS_DOC.as_posix()} D-07 missing required field: Consequences",
+        )
+    )
+    cases.append(
+        (
+            "m1_02_missing_core_anchor",
+            M1_02_INDEX_DOC,
+            remove_block("## Bounded context definition\n"),
+            (
+                "broken markdown anchor in docs/phase-2/m1/M1-12-acceptance-report.md: "
+                "M1-02-domain-boundary.md#bounded-context-definition",
+                "docs/phase-2/m1/M1-02-domain-boundary.md missing required heading anchor #bounded-context-definition",
+            ),
+        )
+    )
     for name, relative_path, mutate, expected in cases:
         with tempfile.TemporaryDirectory(prefix=f"jixia-{name}-") as temp:
             snapshot = copy_snapshot(Path(temp))
@@ -1189,9 +1260,11 @@ def check_m1_negative_cases(failures: list[str]) -> None:
                     f"(rc={result.returncode})"
                 )
                 continue
-            if expected not in result.stdout:
+            expected_texts = (expected,) if isinstance(expected, str) else expected
+            missing_texts = [item for item in expected_texts if item not in result.stdout]
+            if missing_texts:
                 failures.append(
-                    f"{name}: expected failure text {expected!r} not reported"
+                    f"{name}: expected failure text {missing_texts!r} not reported"
                 )
                 continue
             print(f"NEGATIVE_M1_REJECTED case={name} rc={result.returncode}")
@@ -1296,7 +1369,9 @@ def main() -> int:
         + len(M1_DOC_PATHS)
         + len(M1_DOC_PATHS) - 1
         + len(M1_REPORT_LINK_PATHS)
+        + len(M1_02_DOMAIN_LINK_PATHS)
         + 1
+        + 2
         + 2
         + 2
     )
