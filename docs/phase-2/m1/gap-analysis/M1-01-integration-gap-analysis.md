@@ -451,7 +451,9 @@ GAP-004, G-06 and G-10 both map to GAP-017, and the remaining six map one to one
 
 The audit found no P0 security or tenant-isolation defect in Phase 1. Three
 records gate the start of Community coding (GAP-004, GAP-005, GAP-007). Three
-are P1 required improvements (GAP-006, GAP-008, GAP-011). Five P2 records remain pending (GAP-009, GAP-010, GAP-012, GAP-015,
+are P1 required improvements (GAP-006, GAP-008, GAP-011); GAP-011 rides in the
+same pull request as GAP-004 under M2-00 P1, so it does not add a gate of its
+own. Five P2 records remain pending (GAP-009, GAP-010, GAP-012, GAP-015,
 GAP-016) and two P2 records are resolved by decision (GAP-014, GAP-017). Four
 records are resolved with no action (GAP-001, GAP-002, GAP-003, GAP-013). The
 remediation order is specified in the
